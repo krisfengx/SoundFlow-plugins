@@ -40,7 +40,7 @@ pymss install ./karaoke_studio
 
 1. **① 环境** —— 选一个目录，点「一键建立环境」。会创建一个独立 venv，装齐全六工作流所需的运行时，PyQt6 固定为 **6.11.0**（与上游 `skia.lock.json` 的 Qt 版本一致，保证源码构建的渲染器字形度量对得上）。
 2. **② 构建渲染器（可选）** —— 先「安装 Qt SDK」，再「一键从源码构建」。上游脚本会拉取 Skia 及其锁定的依赖（GB 级）并编译出 protocol-34 的 sidecar。没有 GPU 时自动回退到 Skia Raster（CPU）。已有现成渲染器的话可以跳过这步，用「选择文件 / 从所选目录提取 / 从官方 Release 在线提取」直接挂载。
-3. **③ 工作台** —— 选起始模块（可选带一个 `.yurika` / `.sug` 工程），点「打开完整工作台」。
+3. **③ 工作台** —— 选起始模块（可选带一个 `.yurika` / `.sug` 工程），选渲染后端（`自动` / `强制 GPU` / `强制 CPU`），点「打开完整工作台」。
 
 > 首次构建较慢（下载 Skia + Qt SDK，可能几十分钟）。这是「不依赖任何预编译二进制、跨平台可移植」的代价，所有下载都由上游 `skia.lock.json` 锁定版本并做 SHA-256 校验。
 >
@@ -109,10 +109,28 @@ SoundFlow-plugins/
 3. 默认输出目录 `<env>/skia-renderer`（跟随所选运行环境，切环境即切渲染器）
 4. 本插件源码构建写入的 `native/<平台-架构-GPU>/` 精确路径
 
+### 渲染后端与平台识别
+
+渲染后端三选一，插件把它翻译成渲染器自己的选择变量：
+
+| 选项 | 效果 | 实际下发的环境变量 |
+| --- | --- | --- |
+| `自动` | 沿用上游默认：GPU 优先，失败回退 CPU Raster | 不下发任何变量 |
+| `强制 GPU` | 固定 GPU 且**禁止回退**，失败直接报错（不会悄悄变慢） | `KROK_SUBTITLE_SKIA_TARGET=gpu`、`KROK_SUBTITLE_SKIA_FALLBACK=none`、`KROK_SUBTITLE_SKIA_REQUIRE_HARDWARE=1` |
+| `强制 CPU` | 强制 Skia Raster | `KROK_SUBTITLE_SKIA_TARGET=raster` |
+
+多显卡时由渲染器自行打分挑选适配器（独显 > 集显 > 其他），不需要手动指定。
+
+平台**全自动识别，无需手选**：Release 包按系统取 `KaraokeStudio-windows.zip` / `-macos.zip` / `-linux.zip`，QML 模块库名随之切换（`subtitle_skia_preview.dll` / `libsubtitle_skia_preview.dylib` / `libsubtitle_skia_preview.so`），`icudtl.dat` 仅 Windows 必需（其他平台有则一并带上）。sidecar 自身不打包 Qt，而是借用运行环境里的 PyQt6（Windows 走 `PATH`，macOS 走 `DYLD_FRAMEWORK_PATH`，Linux 走 `LD_LIBRARY_PATH`）。
+
+GPU 运行时探测只是给 UI 的提示，不是硬性承诺：Windows 看 `vulkan-1.dll`、Linux 看 `vulkaninfo`、macOS 直接认为 Metal 可用（每个受支持的版本都带）。最终拿到哪个适配器由 sidecar 在运行时决定并自行上报。
+
 ### 操作接口
 
 - Operation ID：`pymss.karaoke_studio.tool`
 - `request` 动作：`environmentInfo`、`createEnvironment`、`installQtSdk`、`buildSidecar`、`launchWorkbench`
+- `launchWorkbench` 额外接受 `renderBackend`（`auto` / `gpu` / `cpu`）与 `workflow`、`projectPath`
+- `environmentInfo` 回报 `platform`、`arch`、`gpuApi`（构建目标，非硬件探测）、`gpuRuntime`、`releaseAsset`、`previewLibrary`、`sidecarName`
 - 所需能力：`app.info`、`files.pickFile`、`files.pickDirectory`、`operations.start`、`operations.cancel`、`settings.read`、`settings.write`
 
 pip 源按顺序尝试：官方 PyPI → 清华 → 阿里云 → 中科大。
