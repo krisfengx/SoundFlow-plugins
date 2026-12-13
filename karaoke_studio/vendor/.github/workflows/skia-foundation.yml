@@ -1,0 +1,289 @@
+name: Skia native foundation
+
+on:
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: Rebuild all Skia dependency objects
+        type: boolean
+        default: false
+      focus:
+        description: Run only these pytest node ids in the product step (diagnosis; skips the bundle and metrics jobs)
+        type: string
+        default: ''
+      baseline_ref:
+        description: On failure, rebuild native/subtitle_renderer at this commit and rerun the focus tests (diagnosis)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.1.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install build and preview test tools
+        # PyQt6 must match the Qt SDK exactly; aqtinstall is pinned to a commit that reads Qt 6.11.
+        run: >
+          python -m pip install cmake pytest numpy fonttools charset-normalizer PyQt6-Fluent-Widgets imageio-ffmpeg==0.6.0 PyQt6==6.11.0 PyQt6-Qt6==6.11.0
+          "aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@bbfb1f7c0590b9eb3fa91356e75bb64fb15d3643"
+      - uses: actions/cache@v4
+        with:
+          path: ~/qt-krok
+          key: qt-6.11.0-macos-qtbase-qtdeclarative-v1
+      - name: Install Qt 6.11.0 SDK for the Quick preview module
+        run: |
+          if [ ! -f ~/qt-krok/6.11.0/macos/lib/cmake/Qt6Quick/Qt6QuickConfig.cmake ]; then
+            python -m aqt install-qt mac desktop 6.11.0 clang_64 --archives qtbase qtdeclarative --outputdir ~/qt-krok
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/krok-helper/skia-deps
+          key: skia-m150-macos-${{ matrix.arch }}-${{ hashFiles('native/subtitle_renderer/skia.lock.json', 'scripts/skia_build/configuration.py') }}
+      - name: Build native Metal and Raster
+        env:
+          CLEAN_ARG: ${{ inputs.clean && '--clean' || '' }}
+        run: |
+          python scripts/build_skia_renderer.py --platform macos --arch ${{ matrix.arch }} --gpu-api metal $CLEAN_ARG --jobs 3 --qt-root ~/qt-krok/6.11.0/macos
+          python scripts/build_skia_renderer.py --platform macos --arch ${{ matrix.arch }} --gpu-api metal --jobs 3 --qt-root ~/qt-krok/6.11.0/macos
+          python scripts/build_skia_renderer.py --platform macos --arch ${{ matrix.arch }} --cpu-only $CLEAN_ARG --jobs 3 --qt-root ~/qt-krok/6.11.0/macos --smoke-font /System/Library/Fonts/Supplemental/Arial.ttf
+          python scripts/build_skia_renderer.py --platform macos --arch ${{ matrix.arch }} --cpu-only --jobs 3 --qt-root ~/qt-krok/6.11.0/macos --smoke-font /System/Library/Fonts/Supplemental/Arial.ttf
+      - name: Record hosted Metal capability honestly
+        shell: bash
+        run: |
+          dir="$HOME/.cache/krok-helper/skia-deps/native/macos-${{ matrix.arch }}-metal"
+          "$dir/krok_skia_raster_smoke" /System/Library/Fonts/Supplemental/Arial.ttf "$dir/raster"
+          set +e
+          "$dir/krok_skia_gpu_smoke" /System/Library/Fonts/Supplemental/Arial.ttf "$dir/metal" --require-hardware > "$dir/metal-attempt.log" 2>&1
+          status=$?
+          echo "$status" > "$dir/metal-attempt.exitcode"
+          cat "$dir/metal-attempt.log"
+          if [ "$status" -ne 0 ]; then
+            echo '::warning::Native build and Raster passed; hosted Metal hardware smoke did not pass. Hardware gate remains open.'
+            "$dir/krok_skia_gpu_smoke" /System/Library/Fonts/Supplemental/Arial.ttf "$dir/metal-virtual" > "$dir/metal-virtual-attempt.log" 2>&1
+            virtual_status=$?
+            echo "$virtual_status" > "$dir/metal-virtual-attempt.exitcode"
+            cat "$dir/metal-virtual-attempt.log"
+          fi
+          "$dir/subtitle_skia_backend_tests" --gpu --allow-software > "$dir/owner-backend.log" 2>&1
+          owner_status=$?
+          echo "$owner_status" > "$dir/owner-backend.exitcode"
+          cat "$dir/owner-backend.log"
+          if { [ "$status" -eq 0 ] || [ "${virtual_status:-1}" -eq 0 ]; } && [ "$owner_status" -ne 0 ]; then
+            exit "$owner_status"
+          fi
+      - name: Quick preview on the hosted Mac (Metal scene graph, real window)
+        env:
+          KROK_SKIA_NATIVE_TEST_ARCH: ${{ matrix.arch }}
+          KROK_SKIA_NATIVE_TEST_FONT: /System/Library/Fonts/Supplemental/Arial.ttf
+          KROK_METAL_VALIDATION: '1'
+        run: |
+          export KROK_SKIA_NATIVE_TEST_ROOT="$HOME/.cache/krok-helper/skia-deps/native"
+          # The app's conftest imports the whole application; these tests need only PyQt6.
+          mkdir -p build
+          python -m pytest --noconftest tests/test_subtitle_skia_preview.py tests/test_subtitle_skia_preview_lifecycle.py -rs -v --basetemp build/skia-preview-tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: skia-macos-${{ matrix.arch }}-evidence
+          path: |
+            ~/.cache/krok-helper/skia-deps/native/**/build-fingerprint.json
+            ~/.cache/krok-helper/skia-deps/native/**/*.json
+            ~/.cache/krok-helper/skia-deps/native/**/*.rgba
+            ~/.cache/krok-helper/skia-deps/native/**/*.png
+            ~/.cache/krok-helper/skia-deps/native/**/*.log
+            ~/.cache/krok-helper/skia-deps/native/**/*.exitcode
+            build/skia-preview-tests/**/lifecycle.*.log
+      - name: Product IR, G5 preview and short MP4 (hosted Metal device)
+        env:
+          KROK_SUBTITLE_SKIA_REQUIRE_HARDWARE: '0'
+          KROK_TEST_PARITY_DUMP_DIR: build/skia-parity-dumps
+          FOCUS: ${{ inputs.focus }}
+        run: |
+          export KROK_TEST_SKIA_SIDECAR="$HOME/.cache/krok-helper/skia-deps/native/macos-${{ matrix.arch }}-metal/krok_skia_subtitle_renderer"
+          if [ -n "$FOCUS" ]; then
+            python -m pytest --noconftest $FOCUS -rs -v --basetemp build/skia-protocol-tests
+            exit
+          fi
+          python -m pytest --noconftest tests/test_subtitle_skia_protocol.py tests/test_subtitle_skia_export_formats.py tests/test_subtitle_skia_text.py tests/test_subtitle_skia_resolved.py tests/test_subtitle_skia_font_slots.py tests/test_subtitle_skia_placement.py tests/test_subtitle_skia_outline.py tests/test_subtitle_skia_roles.py tests/test_subtitle_skia_grid.py tests/test_subtitle_skia_collision.py tests/test_subtitle_skia_smart.py tests/test_subtitle_skia_ruby_metrics.py tests/test_subtitle_skia_ruby_geometry.py tests/test_subtitle_skia_wipe.py tests/test_subtitle_skia_ruby_pages.py tests/test_subtitle_skia_ruby_groups.py tests/test_subtitle_skia_upper_product.py tests/test_subtitle_skia_lower.py tests/test_subtitle_skia_lower_geometry.py tests/test_subtitle_skia_lower_product.py tests/test_subtitle_skia_ruby_markers.py tests/test_subtitle_skia_ruby_units.py tests/test_subtitle_skia_ipc.py tests/test_subtitle_skia_fallback.py tests/test_subtitle_skia_mixed_fonts.py tests/test_subtitle_skia_standalone_marks.py tests/test_subtitle_skia_no_wipe.py tests/test_subtitle_skia_reverse.py tests/test_subtitle_skia_reverse_ruby.py tests/test_subtitle_skia_forward_endpoints.py tests/test_subtitle_skia_font_registry.py tests/test_subtitle_skia_zero_ruby.py tests/test_subtitle_skia_rtl_flow.py tests/test_subtitle_skia_cell_glyphs.py tests/test_subtitle_skia_kana_marks.py tests/test_subtitle_skia_vertical.py tests/test_subtitle_skia_primary_outline.py tests/test_subtitle_skia_secondary_outline.py tests/test_subtitle_skia_vector_guides.py tests/test_subtitle_skia_bitmap_guides.py tests/test_subtitle_skia_vertical_ruby.py tests/test_subtitle_skia_line_fade.py tests/test_subtitle_skia_line_motion.py tests/test_subtitle_skia_character_fade.py tests/test_subtitle_skia_scanline.py tests/test_subtitle_skia_character_transform.py tests/test_subtitle_skia_sing_particles.py tests/test_subtitle_skia_stroke_flash.py tests/test_subtitle_skia_particle_transitions.py tests/test_subtitle_skia_noise.py tests/test_subtitle_skia_gradients.py tests/test_subtitle_skia_image_fills.py tests/test_subtitle_skia_outline_ruby.py tests/test_subtitle_skia_static_shadow.py tests/test_subtitle_skia_static_glow.py tests/test_subtitle_skia_singing_scale.py -rs -v --basetemp build/skia-protocol-tests --junitxml build/skia-protocol.xml
+          python -m pytest --noconftest tests/test_subtitle_render_font_resolution.py -k "ir_font_slots or ruby_latin_resource_hint or partial_ruby_role" -rs -v --junitxml build/font-resource-contracts.xml
+      - name: Rerun the focus tests on the baseline native sources (diagnosis)
+        if: failure() && inputs.baseline_ref != '' && inputs.focus != ''
+        env:
+          KROK_SUBTITLE_SKIA_REQUIRE_HARDWARE: '0'
+          KROK_TEST_PARITY_DUMP_DIR: build/skia-parity-dumps-baseline
+          FOCUS: ${{ inputs.focus }}
+          BASELINE: ${{ inputs.baseline_ref }}
+        run: |
+          git fetch --depth 1 origin "$BASELINE"
+          git checkout FETCH_HEAD -- native/subtitle_renderer
+          python scripts/build_skia_renderer.py --platform macos --arch ${{ matrix.arch }} --gpu-api metal --jobs 3 --qt-root ~/qt-krok/6.11.0/macos
+          export KROK_TEST_SKIA_SIDECAR="$HOME/.cache/krok-helper/skia-deps/native/macos-${{ matrix.arch }}-metal/krok_skia_subtitle_renderer"
+          python -m pytest --noconftest $FOCUS -rs -v --basetemp build/skia-baseline-tests
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: skia-parity-dumps-${{ matrix.arch }}
+          path: build/skia-parity-dumps*/**
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: skia-protocol-${{ matrix.arch }}-evidence
+          path: |
+            build/skia-protocol.xml
+            build/font-resource-contracts.xml
+            build/skia-protocol-tests/**/*.json
+            build/skia-protocol-tests/**/*.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: skia-protocol-${{ matrix.arch }}-failure-details
+          path: build/skia-protocol-tests/**
+          if-no-files-found: ignore
+      - name: Package the Mac validation bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, tarfile
+          from pathlib import Path
+          arch = os.environ["ARCH"]
+          native = Path.home() / ".cache/krok-helper/skia-deps/native"
+          keep = {"metal": ["krok_skia_gpu_smoke", "krok_skia_raster_smoke", "subtitle_skia_backend_tests", "krok_skia_subtitle_renderer",
+                            "krok_metal_validation_probe",
+                            "libsubtitle_skia_preview_test_control.dylib",
+                            "build-fingerprint.json", ".cmake/api/v1/reply", "qml"],
+                  "raster": ["krok_skia_raster_smoke", "subtitle_skia_backend_tests", "krok_skia_subtitle_renderer",
+                             "build-fingerprint.json", ".cmake/api/v1/reply"]}
+          files = []
+          for api, names in keep.items():
+              base = native / f"macos-{arch}-{api}"
+              for name in names:
+                  path = base / name
+                  files += sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+          manifest = {"commit": os.environ["GITHUB_SHA"], "arch": arch, "run_id": os.environ["GITHUB_RUN_ID"],
+                      "text_metrics_schema": 1,
+                      "resolved_layout_schema": 2,
+                      "single_line_placement": 1,
+                      "inline_roles": 1,
+                      "fixed_row_grid": 1,
+                      "page_collisions": 1,
+                      "smart_horizontal": 1,
+                      "ruby_metrics": 1,
+                      "ruby_geometry": 1,
+                      "font_resource_contracts": 1,
+                      "segmented_wipe": 1,
+                      "ruby_pages": 1,
+                      "ruby_groups": 1,
+                      "upper_ruby_product": 1,
+                      "lower_ruby_preparation": 1,
+                      "lower_ruby_geometry": 1,
+                      "lower_ruby_product": 1,
+                      "ruby_markers": 1,
+                      "ruby_units": 1,
+                      "owned_posix_rings": 1,
+                      "font_fallback": 1,
+                      "mixed_fonts": 1,
+                      "standalone_marks": 1,
+                      "no_wipe": 1,
+                      "reverse_wipe": 1,
+                      "reverse_ruby": 1,
+                      "forward_endpoints": 1,
+                      "font_registry": 1,
+                      "zero_ruby_no_wipe": 1,
+                      "horizontal_rtl": 1,
+                      "cell_glyphs": 1,
+                      "kana_marks": 1,
+                      "render_feature_suite": 1,
+                      "files": {f"native/{p.relative_to(native).as_posix()}": hashlib.sha256(p.read_bytes()).hexdigest()
+                                for p in files}}
+          out = Path(os.environ["RUNNER_TEMP"]) / f"mac-validation-{arch}.tar.gz"
+          with tarfile.open(out, "w:gz") as bundle:
+              for path in files:  # tar keeps the executable bits that artifact zips drop
+                  bundle.add(path, f"native/{path.relative_to(native).as_posix()}")
+              manifest_path = Path(os.environ["RUNNER_TEMP"]) / "manifest.json"
+              manifest_path.write_text(json.dumps(manifest, indent=2))
+              bundle.add(manifest_path, "manifest.json")
+          print(out, len(files), "files")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-validation-${{ matrix.arch }}
+          path: ${{ runner.temp }}/mac-validation-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  bundle-check:
+    if: ${{ inputs.focus == '' }}
+    # A fresh Mac with no Qt SDK and no build cache, like the machine that will run the bundle.
+    needs: macos
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-validation-${{ matrix.arch }}
+          path: downloaded
+      - name: One-command hardware check (hosted Metal is virtual, so only the hardware gate may fail)
+        run: python scripts/mac_hardware_check.py downloaded/mac-validation-${{ matrix.arch }}.tar.gz --allow-virtual-gpu --compact-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-hardware-check-${{ matrix.arch }}-results
+          path: build/mac-hardware-check-results.zip
+
+  text-metrics-compare:
+    if: ${{ inputs.focus == '' }}
+    needs: macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: skia-protocol-*-evidence
+          path: metrics-artifacts
+      - name: Compare identical-font ARM64 and x64 metrics
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess, sys
+          # upload-artifact materializes pytest's *current symlinks as duplicates.
+          for name in ('canonical-metrics.json', 'resolved-layout.json', 'font-slots-layout.json', 'placement-layout.json', 'roles-layout.json', 'grid-layout.json', 'collision-layout.json', 'smart-layout.json', 'ruby-metrics.json', 'ruby-geometry.json', 'wipe-layout.json', 'ruby-page-layout.json', 'ruby-group-layout.json', 'upper-ruby-product.json', 'lower-ruby-preparation.json', 'lower-ruby-reference.json', 'lower-ruby-geometry.json', 'lower-ruby-product.json', 'ruby-markers.json', 'ruby-unit-layout.json', 'fallback-layout.json', 'mixed-font-layout.json', 'standalone-mark-layout.json', 'no-wipe-layout.json', 'reverse-wipe-layout.json', 'reverse-ruby-layout.json', 'forward-endpoint-layout.json', 'zero-ruby-no-wipe-layout.json', 'rtl-flow-layout.json', 'rtl-cell-layout.json', 'rtl-kana-layout.json', 'rtl-kana-mark-layout.json', 'vertical-solid-layout.json', 'vertical-japanese-layout.json', 'vertical-inkless-layout.json', 'primary-solid-outline-layout.json', 'secondary-solid-outline-layout.json', 'vertical-ruby-layout.json', 'vector-guide-layout.json', 'vertical-multi-ruby-layout.json', 'line-fade-layout.json', 'line-motion-layout.json', 'character-fade-layout.json', 'ruby-character-entry-fade-layout.json', 'scanline-band-layout.json', 'scanline-flame-layout.json', 'scanline-bubble-layout.json', 'scanline-image-layout.json', 'character-transform-layout.json', 'sing-twinkle-layout.json', 'scanline-feather-layout.json', 'scanline-paint-layout.json', 'sing-twinkle-tempo-layout.json', 'character-transform-outline-layout.json', 'singing-symbol-layout.json', 'singing-ripple-layout.json', 'singing-falling-layout.json', 'singing-energy-flame.json', 'singing-energy-lightning.json', 'scanline-particles-layout.json', 'scanline-reverse-layout.json', 'character-geometry-layout.json', 'character-halo-layout.json', 'stroke-flash-layout.json', 'particle-layers-layout.json', 'falling-transition-layout.json', 'symbol-transition-layout.json', 'energy-transition-layout.json', 'noise-transition-layout.json', 'ruby-noise-layout.json', 'body-gradient-layout.json', 'outline-gradient-layout.json', 'image-fill-layout.json', 'outline-ruby-layout.json', 'ruby-solid-outline-layout.json', 'ruby-line-animation-layout.json', 'static-shadow-layout.json', 'static-glow-layout.json', 'singing-scale-layout.json', 'utopia-transition-layout.json', 'ruby-singing-scale-layout.json', 'ruby-zoom-pulse-layout.json', 'ruby-shadow-layout.json', 'multi-lane-outline-layout.json', 'ruby-glow-layout.json', 'ruby-singing-glow-layout.json', 'ruby-scanline-layout.json', 'ruby-utopia-scanline-layout.json', 'ruby-scanline-particles-layout.json', 'ruby-role-scanline-layout.json', 'scanline-glow-layout.json', 'ruby-particle-layout.json', 'ruby-utopia-line-animation-layout.json', 'composed-stroke-flash-layout.json', 'zoom-stroke-flash-layout.json', 'zoom-scanline-flash-layout.json', 'no-wipe-stroke-flash-layout.json', 'viewport-layout.json'):
+              paths = sorted(p for p in Path('metrics-artifacts').rglob(name)
+                             if not p.parent.name.endswith('current'))
+              assert len(paths) == 2, paths
+              print(name, flush=True)
+              subprocess.run([sys.executable, 'scripts/compare_skia_text_metrics.py', *map(str, paths)], check=True)
+          PY

@@ -1,0 +1,20 @@
+# This plugin ships source only — no compiled binaries of its own, ever.
+# Renderers loaded or built at runtime land in ~/.pymss/karaoke-studio/sidecar,
+# never inside the plugin directory.
+#
+# NOTE: the patterns below are anchored to this directory on purpose. The
+# vendored upstream tree under vendor/ keeps the BASS audio libraries that
+# upstream itself commits (bass/*.dll, bass/linux_*/libbass*.so); those are
+# runtime dependencies of the lyrics-timing workflow and must stay tracked.
+/bin/
+/_internal/
+/native/
+/*.exe
+/*.dll
+/*.dylib
+/*.so
+/*.pyd
+
+__pycache__/
+*.py[cod]
+.pytest_cache/

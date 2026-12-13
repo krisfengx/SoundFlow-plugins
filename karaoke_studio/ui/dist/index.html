@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Karaoke Studio</title>
+<style>
+  :root{--fg:var(--pymss-text,#1f2329);--muted:var(--pymss-text-secondary,#646a73);--card:var(--pymss-card,#fff);--line:var(--pymss-border,#e5e6eb);--accent:var(--pymss-primary,#2563eb)}
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px;color:var(--fg);font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  h2{font-size:14px;margin:0 0 12px}
+  .header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+  .header h1{font-size:18px;margin:0;font-weight:600}
+  .header .subtitle{color:var(--muted);font-size:12px;margin-top:2px}
+  .gh-link{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);text-decoration:none;font-size:12px;cursor:pointer;transition:border-color .15s,background .15s}
+  .gh-link:hover{border-color:var(--accent);background:rgba(127,127,127,.06)}
+  .gh-link svg{width:18px;height:18px;fill:currentColor}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:8px;margin:8px 0;flex-wrap:wrap}
+  label{width:112px;flex:none;color:var(--muted)}
+  input[type=text]{flex:1;min-width:220px;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg);font:inherit}
+  select{padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg);font:inherit}
+  button{padding:7px 14px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer;font:inherit}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  button.primary,button.setup{background:var(--accent);border-color:var(--accent);color:#fff}
+  .status{margin-left:auto;color:var(--muted);font-size:12px}
+  .status.ok{color:#16a34a}.status.error{color:#dc2626}
+  .envinfo,.log{color:var(--muted);font-size:12px;word-break:break-all;margin:8px 0 0}
+  .log{max-height:180px;overflow:auto;white-space:pre-wrap;background:rgba(127,127,127,.08);padding:8px;border-radius:6px}
+  .progress{height:5px;border-radius:3px;background:rgba(127,127,127,.15);overflow:hidden;margin-top:8px}
+  .progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+  .note{color:var(--muted);font-size:12px;margin:10px 0 0}
+  .step{color:var(--muted);font-size:12px;margin-right:6px}
+</style>
+</head>
+<body>
+<div class="header">
+  <div><h1>Karaoke Studio</h1><div class="subtitle">完整工作台 · 6 个工作流 · 源码运行</div></div>
+  <a class="gh-link" id="ghLink" href="https://github.com/karaoke-studio/karaoke-studio" target="_blank" rel="noopener noreferrer" title="打开上游 GitHub 仓库">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.42 7.42 0 0 1 4.01 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.995 7.995 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <span>GitHub</span>
+  </a>
+</div>
+<div class="card">
+  <h2><span class="step">①</span>Qt 运行环境（源码运行，跨平台）</h2>
+  <div class="row"><label for="envDir">环境目录</label><input type="text" id="envDir" placeholder="默认自动选非系统盘，可点右侧按钮改" spellcheck="false"><button id="pickEnv" type="button">选择目录…</button></div>
+  <div class="row">
+    <button id="setupEnv" class="setup" type="button">一键建立环境</button>
+    <button id="checkEnv" type="button">检测环境</button>
+    <span class="status" id="envStatus">等待检测</span>
+  </div>
+  <div class="envinfo" id="envInfo">点击「检测环境」查看状态，或直接「一键建立环境」。</div>
+  <div class="progress"><i id="envBar"></i></div>
+  <p class="log" id="envLog"></p>
+  <p class="note">在独立 venv 安装完整运行时（PyQt6 6.11.0 / Fluent-Widgets / F-Window / WebEngine / ffmpeg 相关 / 日语注音等）+ 构建工具（cmake / ninja / aqt）。pin 到 Qt 6.11.0 是为了与源码构建出的 Skia（protocol 34）字形度量一致。不会改动 Studio 自带环境。</p>
+</div>
+
+<div class="card">
+  <h2><span class="step">②</span>Skia 字幕渲染器（加载现有 / 源码构建）</h2>
+  <div class="row"><label for="sidecarExe">加载现有渲染器</label><input type="text" id="sidecarExe" placeholder="选现成的 krok_skia_subtitle_renderer 二进制文件，无需编译" spellcheck="false"><button id="pickSidecar" type="button">选择文件…</button><button id="loadSidecar" type="button">加载</button><span class="status" id="loadStatus">未加载</span></div>
+  <div class="envinfo" id="loadInfo">已有现成渲染器二进制（Windows 为 krok_skia_subtitle_renderer.exe，Linux/macOS 为无扩展名的 krok_skia_subtitle_renderer）就直接选它加载，无需编译。插件不会自动扫描本机，请用「选择文件…」明确指定路径。</div>
+  <div class="row"><label for="installDir">本机安装目录</label><input type="text" id="installDir" placeholder="选择已安装 Karaoke Studio / Lin-K Lyrics 的目录（内含 krok_skia_subtitle_renderer）" spellcheck="false"><button id="pickInstallDir" type="button">选择…</button></div>
+  <div class="row"><label for="bundleOut">提取到</label><input type="text" id="bundleOut" placeholder="留空 = 运行环境目录/skia-renderer" spellcheck="false"><button id="pickBundleOut" type="button">选择…</button></div>
+  <div class="row"><label for="releaseTag">Release 版本</label><input type="text" id="releaseTag" placeholder="如 v5.0.1.1，留空则拉 GitHub 最新版本" spellcheck="false"></div>
+  <div class="row"><label></label><button id="extractBundle" type="button">从所选目录提取</button><button id="extractFromRelease" type="button">从官方 Release 在线提取（无需安装）</button><span class="status" id="bundleStatus">未提取</span></div>
+  <div class="envinfo" id="bundleInfo">「从所选目录提取」需要先在上面选好本机安装目录——插件不会自动搜索磁盘。「提取到」留空即用「运行环境目录/skia-renderer」，跟随你在①区选的运行环境；提取结果是<b>移动</b>进该目录（exe 放根、QML 放 qml/Krok/SubtitleSkia），不留副本，也不需要在上面再点一次「加载」。本机没装软件？用「从官方 Release 在线提取」——只下载约 15 MB 压缩片段；「Release 版本」留空拉 GitHub 最新版本，填了（如 v5.0.1.1）就取指定版本。若获取版本失败会直接报错，不会偷偷用旧版本。</div>
+  <div class="row"><label for="cacheDir">构建缓存目录</label><input type="text" id="cacheDir" placeholder="留空用 ~/.cache/krok-helper/skia-deps" spellcheck="false"><button id="pickCache" type="button">选择…</button></div>
+  <div class="row"><label for="qtSdkRoot">Qt SDK 目录</label><input type="text" id="qtSdkRoot" placeholder="留空用默认；精确到 6.11.0/&lt;target&gt;" spellcheck="false"><button id="pickQt" type="button">选择…</button></div>
+  <div class="row"><label for="llvmRoot">LLVM 目录</label><input type="text" id="llvmRoot" placeholder="可选：自定义 LLVM 21（Win）/ clang（Linux）" spellcheck="false"><button id="pickLlvm" type="button">选择…</button></div>
+  <div class="row"><label for="sidecarDir">渲染器输出目录</label><input type="text" id="sidecarDir" placeholder="可选。留空 = 运行环境目录/skia-renderer（跟随①区环境）" spellcheck="false"><button id="pickOut" type="button">选择…</button></div>
+  <div class="row">
+    <button id="installSdk" type="button">安装 Qt SDK</button>
+    <button id="buildSkia" type="button">一键从源码构建</button>
+    <span class="status" id="buildStatus">未构建</span>
+  </div>
+  <div class="envinfo" id="sdkInfo">以上目录全部可自定义：缓存目录存放 Skia 源码、12 个依赖、gn/ninja、LLVM 下载与 GN/native 构建产物；Qt SDK、LLVM、最终渲染器各自独立。留空即用默认路径。</div>
+  <div class="progress"><i id="buildBar"></i></div>
+  <p class="log" id="buildLog"></p>
+  <p class="note">调用上游未修改的 <code>scripts/build_skia_renderer.py</code>：<code>--cache-dir</code> / <code>--qt-root</code> / <code>--llvm-root</code> 均由上面的输入控制。Windows 下缓存目录请避免中文路径（上游 GN 限制）。构建的 sidecar 为 protocol 34，与源码匹配；无 GPU 时回退 Skia Raster（CPU）。</p>
+</div>
+
+<div class="card">
+  <h2><span class="step">③</span>打开完整工作台（全部 6 个工作流）</h2>
+  <div class="row"><label for="qtPython">Qt Python</label><input type="text" id="qtPython" placeholder="环境建好后自动填入，也可手动指定" spellcheck="false"></div>
+  <div class="row"><label for="workflow">起始模块</label>
+    <select id="workflow">
+      <option value="video_download" selected>① 视频下载</option>
+      <option value="waveform_align">② 波形对齐</option>
+      <option value="lyrics_search">③ 歌词搜索</option>
+      <option value="lyrics_timing">④ 歌词打轴</option>
+      <option value="subtitle_render">⑤ 字幕视频生成</option>
+      <option value="hires_mix">⑥ Hi-Res 混音</option>
+    </select>
+  </div>
+  <div class="row"><label for="project">工程文件</label><input type="text" id="project" placeholder="可选：.yurika / .sug，留空打开空工程" spellcheck="false"><button id="pickProject" type="button">选择…</button></div>
+  <div class="row"><button id="run" class="primary" type="button">打开完整工作台</button><span class="status" id="status">连接宿主中…</span></div>
+  <p class="log" id="log"></p>
+</div>
+
+<script src="../../../sdk/pymss-sdk.js"></script>
+<script>
+(function () {
+  'use strict'
+  var $ = function (id) { return document.getElementById(id) }
+  var client = null, busyEnv = false, busyBuild = false, busyUi = false
+  function status(id, message, kind) { var el=$(id); el.textContent=message; el.className='status'+(kind?' '+kind:'') }
+  function log(id, message) { $(id).textContent = message }
+  function key(k) { return 'karaoke_studio.' + k }
+  async function persist(k, v) { if (!client) return; try { var d = await client.readSettings(); d[key(k)] = v; await client.writeSettings(d) } catch (_) {} }
+  function call(payload, onProgress) {
+    if (!client) return Promise.reject(new Error('未连接宿主：请在 Studio 插件页中操作'))
+    var request = Object.assign({}, pathPayload(), payload)
+    return client.startOperation('pymss.karaoke_studio.tool', {}, { request: request }, onProgress || function(){}, {})
+  }
+  function reportOf(result) { var r = result && result.outputs && result.outputs.report; return (r && (r.value || r)) || {} }
+  function pathPayload() {
+    return {
+      envDir: $('envDir').value.trim(),
+      cacheDir: $('cacheDir').value.trim(), qtSdkRoot: $('qtSdkRoot').value.trim(),
+      llvmRoot: $('llvmRoot').value.trim(), sidecarDir: $('sidecarDir').value.trim()
+    }
+  }
+  async function savePaths() {
+    var p = pathPayload()
+    for (var k in p) await persist(k, p[k])
+  }
+  function onProgress(barId, logId, statusId, label) {
+    return function (p) {
+      if (!p) return
+      if (p.message) log(logId, p.message)
+      if (p.phase) status(statusId, label + '：' + p.phase)
+      if (typeof p.completed === 'number' && typeof p.total === 'number' && p.total) $(barId).style.width = Math.round(100*p.completed/p.total) + '%'
+    }
+  }
+  async function connect() {
+    if (window.parent === window || !window.pymss) {
+      status('status','未连接宿主：路径可手动填写；选择目录需在 Studio 插件页中','error')
+      if (!$('envDir').value) $('envDir').value = 'C:\\Users\\<你的用户名>\\.pymss\\karaoke-studio-source'
+      return
+    }
+    client = window.pymss
+    client.onTheme(function () {})
+    await client.ready()
+    var info = await client.appInfo()
+    var required = ['app.info','files.pickFile','files.pickDirectory','operations.start','operations.cancel','settings.read','settings.write']
+    var missing = required.filter(function (n) { return (info.capabilities || []).indexOf(n) < 0 })
+    if (missing.length) throw new Error('Missing Studio capabilities: ' + missing.join(', '))
+    var d = await client.readSettings()
+    $('envDir').value = String(d[key('envDir')] || '')
+    $('qtPython').value = String(d[key('qtPython')] || '')
+    $('project').value = String(d[key('project')] || '')
+    $('workflow').value = String(d[key('workflow')] || 'video_download')
+    $('cacheDir').value = String(d[key('cacheDir')] || '')
+    $('qtSdkRoot').value = String(d[key('qtSdkRoot')] || '')
+    $('llvmRoot').value = String(d[key('llvmRoot')] || '')
+    $('sidecarDir').value = String(d[key('sidecarDir')] || '')
+    $('sidecarExe').value = String(d[key('sidecarExe')] || '')
+    $('bundleOut').value = String(d[key('bundleOut')] || '')
+    $('installDir').value = String(d[key('installDir')] || '')
+    $('releaseTag').value = String(d[key('releaseTag')] || '')
+    status('status','就绪')
+    if (!$('envDir').value) {
+      try { var def = reportOf(await call({ action:'environmentInfo' })).environment || {}
+            if (def.envDir) $('envDir').value = def.envDir } catch (_) {}
+    }
+    if ($('envDir').value) checkEnv()
+  }
+  function formatEnvLog(e) {
+    var s = e.sdk || {}, mods = e.modules || {}
+    var lines = [
+      '环境目录：' + (e.envDir||'?'),
+      'Python 解释器：' + (e.python||'?'),
+      '状态：' + (e.ready ? '就绪' : ('未就绪 - ' + (e.message||''))),
+      'Python ' + (e.version||'?') + ' · PyQt ' + (e.pyqtBinding||'?') + ' · Qt ' + (e.qtVersion||'?')
+    ]
+    var keys = Object.keys(mods)
+    var ok = keys.filter(function(k){ return !String(mods[k]).startsWith('MISSING:') })
+    var missing = keys.filter(function(k){ return String(mods[k]).startsWith('MISSING:') })
+    lines.push('依赖模块：' + ok.length + '/' + keys.length + ' 就绪' + (missing.length ? ('；缺失：' + missing.join(', ')) : ''))
+    lines.push('模块版本：' + ok.map(function(k){ return k + ' ' + mods[k] }).join('、'))
+    lines.push('平台：' + (s.platform||'?') + ' / ' + (s.arch||'?') + ' · GPU ' + (s.gpuApi||'?'))
+    lines.push('Qt SDK：' + (s.qtReady ? '已装' : '未装') + ' ' + (s.qtRoot||'?'))
+    lines.push('渲染器：' + (s.sidecar ? (s.sidecar) : '未加载'))
+    return lines.join('\n')
+  }
+  async function checkEnv() {
+    try {
+      var report = reportOf(await call({ action: 'environmentInfo', envDir: $('envDir').value.trim() }))
+      var e = report.environment || {}
+      $('envDir').value = e.envDir || $('envDir').value
+      var ok = !!e.ready
+      $('envInfo').textContent = ok
+        ? ('Python ' + e.version + ' · Qt ' + (e.qtVersion||'?') + ' · PyQt ' + (e.pyqtBinding||'?') + ' · ' + Object.keys(e.modules||{}).length + ' 个模块就绪')
+        : (e.message || '环境不可用')
+      log('envLog', formatEnvLog(e))
+      status('envStatus', ok ? '✓ 环境就绪' : ('✗ ' + (e.message || '环境未就绪')), ok ? 'ok' : 'error')
+      if (ok) { $('qtPython').value = e.python; await persist('qtPython', e.python) }
+      var s = e.sdk || {}
+      if (!$('cacheDir').value && s.cacheDir) $('cacheDir').value = s.cacheDir
+      if (!$('qtSdkRoot').value && s.qtRoot) $('qtSdkRoot').value = s.qtRoot
+      if (!$('sidecarDir').value && s.sidecarDir) $('sidecarDir').value = s.sidecarDir
+      $('sdkInfo').textContent = '平台 ' + (s.platform||'?') + ' / ' + (s.arch||'?')
+        + ' · 构建缓存 ' + (s.cacheDir||'?')
+        + ' · 源码 ' + (s.sourceDir||'?')
+        + ' · Qt SDK ' + (s.qtReady ? '已安装' : '未安装') + '（' + (s.qtRoot||'?') + '）'
+        + ' · 渲染器 ' + (s.sidecar ? ('已就绪：' + s.sidecar) : '未构建')
+      if (s.sidecar) { status('buildStatus','已就绪','ok'); $('buildBar').style.width='100%' }
+      return ok
+    } catch (err) { status('envStatus', '✗ 检测失败：' + String(err.message||err), 'error'); return false }
+  }
+  async function setupEnv() {
+    if (busyEnv) return
+    busyEnv=true; $('setupEnv').disabled=true; $('checkEnv').disabled=true
+    $('envBar').style.width='0'; log('envLog',''); status('envStatus','正在建立环境…')
+    try {
+      var report = reportOf(await call({ action: 'createEnvironment', envDir: $('envDir').value.trim() }, onProgress('envBar','envLog','envStatus','建立环境')))
+      var e = report.environment || {}
+      $('envDir').value = e.envDir || $('envDir').value
+      $('qtPython').value = e.python || ''
+      $('envBar').style.width='100%'
+      status('envStatus','环境已就绪','ok')
+      log('envLog', (report.message || '环境已就绪') + '\n' + formatEnvLog(e))
+      await persist('envDir', $('envDir').value); await persist('qtPython', $('qtPython').value)
+      checkEnv()
+    } catch (err) { log('envLog', String(err.message||err)); status('envStatus','建立失败','error') }
+    finally { busyEnv=false; $('setupEnv').disabled=false; $('checkEnv').disabled=false }
+  }
+  async function installSdk() {
+    if (busyBuild) return
+    busyBuild=true; $('installSdk').disabled=true; $('buildSkia').disabled=true
+    $('buildBar').style.width='0'; log('buildLog',''); status('buildStatus','正在安装 Qt SDK…')
+    try {
+      var report = reportOf(await call({ action: 'installQtSdk', envDir: $('envDir').value.trim() }, onProgress('buildBar','buildLog','buildStatus','Qt SDK')))
+      $('buildBar').style.width='100%'; status('buildStatus','Qt SDK 已就绪','ok')
+      log('buildLog', report.qtRoot || report.message || '')
+    } catch (err) { log('buildLog', String(err.message||err)); status('buildStatus','安装失败','error') }
+    finally { busyBuild=false; $('installSdk').disabled=false; $('buildSkia').disabled=false }
+  }
+  async function buildSkia() {
+    if (busyBuild) return
+    busyBuild=true; $('installSdk').disabled=true; $('buildSkia').disabled=true
+    $('buildBar').style.width='0'; log('buildLog',''); status('buildStatus','正在从源码构建…')
+    try {
+      var report = reportOf(await call({ action: 'buildSidecar', envDir: $('envDir').value.trim() }, onProgress('buildBar','buildLog','buildStatus','源码构建')))
+      $('buildBar').style.width='100%'; status('buildStatus','已构建','ok')
+      log('buildLog', (report.sidecar ? ('产物：' + report.sidecar + '\n') : '') + (report.message || ''))
+      await savePaths()
+    } catch (err) { log('buildLog', String(err.message||err)); status('buildStatus','构建失败','error') }
+    finally { busyBuild=false; $('installSdk').disabled=false; $('buildSkia').disabled=false }
+  }
+  function needHost() { if (client) return false; $('status').textContent='选择目录/文件需在 Studio 插件页中操作'; $('status').className='status error'; return true }
+  async function pickSidecar() { if (needHost()) return; var s = await client.pickFile({ title:'Skia renderer binary (krok_skia_subtitle_renderer)' }); if (s && s.path) { $('sidecarExe').value=s.path; await persist('sidecarExe',s.path) } }
+  async function loadSidecar() {
+    var exe=$('sidecarExe').value.trim()
+    if (!exe) { status('loadStatus','✗ 请先选择文件','error'); $('loadInfo').textContent='请先选择 krok_skia_subtitle_renderer 渲染器二进制文件'; return }
+    status('loadStatus','加载中…')
+    $('loadInfo').textContent='正在加载并复制渲染器（约 35 MB，可能需要几秒）…'
+    try {
+      var report = reportOf(await call({ action:'registerSidecar', sidecarPath:exe }))
+      $('loadInfo').textContent = '已加载：' + (report.sidecar||exe)
+        + '\n预览模块：' + (report.qmlDeployed ? ('已部署（' + (report.qmlModule||'') + '）') : '未找到——实时预览可能提示「Krok.SubtitleSkia 未安装」，请确认从完整安装目录选择')
+      status('loadStatus', report.qmlDeployed ? '✓ 已加载（含预览模块）' : '⚠ 已加载（缺预览模块）', report.qmlDeployed ? 'ok' : 'error')
+      if (report.qmlDeployed) status('buildStatus','已就绪','ok')
+      await persist('sidecarExe',exe)
+    } catch (err) {
+      status('loadStatus','✗ 加载失败','error')
+      $('loadInfo').textContent='加载失败：' + String(err.message||err)
+    }
+  }
+  async function pickBundleOut() { if (needHost()) return; var s = await client.pickDirectory(); if (s && s.path) { $('bundleOut').value=s.path; await persist('bundleOut',s.path) } }
+  async function pickInstallDir() { if (needHost()) return; var s = await client.pickDirectory(); if (s && s.path) { $('installDir').value=s.path; await persist('installDir',s.path) } }
+  async function extractBundle(fromRelease) {
+    if (needHost()) return
+    var source = $('installDir').value.trim()
+    if (!fromRelease && !source) {
+      status('bundleStatus','✗ 未选安装目录','error')
+      $('bundleInfo').textContent = '请先选择本机安装目录（插件不会自动搜索磁盘），或改用「从官方 Release 在线提取」。'
+      return
+    }
+    var label = fromRelease ? '正在从官方 Release 在线提取（仅下载约 15 MB 压缩片段，请稍候）…' : ('正在从所选目录提取（约 35 MB，可能需要几秒）…\n' + source)
+    status('bundleStatus','提取中…')
+    $('bundleInfo').textContent = label
+    $('extractBundle').disabled=true; $('extractFromRelease').disabled=true
+    try {
+      var report = reportOf(await call({ action:'extractBundle', sourceDir:source, outputDir:$('bundleOut').value.trim(), fromRelease:!!fromRelease, releaseTag:$('releaseTag').value.trim() }))
+      var exePath = report.sidecar || ''
+      var qmlPath = report.qmlModule || ''
+      status('bundleStatus','✓ 已就位','ok')
+      $('bundleInfo').textContent = '已移动到：' + (exePath || report.outputDir || '渲染器输出目录')
+        + (qmlPath ? ('\n预览模块：' + qmlPath) : '')
+        + '\n无需再点「加载」，可直接打开工作台。'
+      if (exePath) {
+        $('sidecarExe').value = exePath
+        status('loadStatus','✓ 已就位','ok')
+        status('buildStatus','渲染器已就位','ok')
+        await persist('sidecarExe', exePath)
+      }
+      await persist('releaseTag', $('releaseTag').value.trim())
+      if ($('envDir').value.trim()) await checkEnv()
+    } catch (err) {
+      status('bundleStatus','✗ 提取失败','error')
+      $('bundleInfo').textContent = '提取失败：' + String(err.message||err)
+    } finally { $('extractBundle').disabled=false; $('extractFromRelease').disabled=false }
+  }
+  async function pickDir() { if (needHost()) return; var s = await client.pickDirectory(); if (s && s.path) { $('envDir').value=s.path; await persist('envDir',s.path); checkEnv() } }
+  async function pickInto(id, keyName) { if (needHost()) return; var s = await client.pickDirectory(); if (s && s.path) { $(id).value=s.path; await persist(keyName, s.path); await savePaths() } }
+  async function pickProject() { if (needHost()) return; var s = await client.pickFile({ extensions:['yurika','sug'], title:'Project' }); if (s && s.path) { $('project').value=s.path; await persist('project',s.path) } }
+  var workbenchPid = 0, workbenchTimer = null
+  function watchWorkbench(pid) {
+    if (workbenchTimer) clearInterval(workbenchTimer)
+    if (!pid) return
+    workbenchPid = pid
+    workbenchTimer = setInterval(async function () {
+      try {
+        var r = reportOf(await call({ action:'workbenchStatus', pid:workbenchPid }))
+        if (r && r.running === false) {
+          clearInterval(workbenchTimer); workbenchTimer = null
+          status('status','工作台已关闭（PID '+workbenchPid+'）','')
+        } else if (r && r.running === true) {
+          status('status','运行中（PID '+workbenchPid+'）','ok')
+        }
+      } catch (_) { /* transient: keep watching */ }
+    }, 2500)
+  }
+  async function run() {
+    if (!client || busyUi) return
+    var python=$('qtPython').value.trim(), project=$('project').value.trim(), workflow=$('workflow').value
+    if (!python) { status('status','请先建立环境或指定 Qt Python','error'); return }
+    busyUi=true; $('run').disabled=true; status('status','正在启动工作台…'); log('log','')
+    try {
+      var report = reportOf(await call({ action:'launchWorkbench', inputs:[], qtPython:python, projectPath:project, workflow:workflow }))
+      var pid = report.qtPid || 0
+      status('status','已启动（PID '+pid+'）','ok')
+      log('log', (report.message || '完整工作台已在新窗口打开') + '\n提示：关闭工作台窗口后，此状态会自动变为「已关闭」。')
+      watchWorkbench(pid)
+      await persist('qtPython',python); await persist('project',project); await persist('workflow',workflow)
+    } catch (err) { log('log', String(err.message||err)); status('status','启动失败','error') }
+    finally { busyUi=false; $('run').disabled=false }
+  }
+  $('pickSidecar').addEventListener('click', function(){ pickSidecar().catch(function(e){$('loadInfo').textContent=String(e.message||e)}) })
+  $('loadSidecar').addEventListener('click', function(){ loadSidecar() })
+  $('pickBundleOut').addEventListener('click', function(){ pickBundleOut().catch(function(e){$('bundleInfo').textContent=String(e.message||e)}) })
+  $('pickInstallDir').addEventListener('click', function(){ pickInstallDir().catch(function(e){$('bundleInfo').textContent=String(e.message||e)}) })
+  $('extractBundle').addEventListener('click', function(){ extractBundle(false) })
+  $('extractFromRelease').addEventListener('click', function(){ extractBundle(true) })
+  $('pickEnv').addEventListener('click', function(){ pickDir().catch(function(e){status('envStatus',String(e.message||e),'error')}) })
+  $('checkEnv').addEventListener('click', function(){ checkEnv() })
+  $('setupEnv').addEventListener('click', function(){ setupEnv() })
+  $('installSdk').addEventListener('click', function(){ installSdk() })
+  $('buildSkia').addEventListener('click', function(){ buildSkia() })
+  $('pickCache').addEventListener('click', function(){ pickInto('cacheDir','cacheDir').catch(function(e){status('buildStatus',String(e.message||e),'error')}) })
+  $('pickQt').addEventListener('click', function(){ pickInto('qtSdkRoot','qtSdkRoot').catch(function(e){status('buildStatus',String(e.message||e),'error')}) })
+  $('pickLlvm').addEventListener('click', function(){ pickInto('llvmRoot','llvmRoot').catch(function(e){status('buildStatus',String(e.message||e),'error')}) })
+  $('pickOut').addEventListener('click', function(){ pickInto('sidecarDir','sidecarDir').catch(function(e){status('buildStatus',String(e.message||e),'error')}) })
+  ;['cacheDir','qtSdkRoot','llvmRoot','sidecarDir'].forEach(function(id){ $(id).addEventListener('change', function(){ savePaths() }) })
+  $('pickProject').addEventListener('click', function(){ pickProject().catch(function(e){status('status',String(e.message||e),'error')}) })
+  $('run').addEventListener('click', function(){ run() })
+  var GH_REPO = 'https://github.com/karaoke-studio/karaoke-studio'
+  $('ghLink').addEventListener('click', function(ev){
+    // Prefer the host SDK's external-browser opener when available; otherwise
+    // fall back to the anchor's target="_blank" default behaviour.
+    if (client && typeof client.openExternal === 'function') {
+      ev.preventDefault()
+      try { client.openExternal(GH_REPO) } catch (_) { window.open(GH_REPO, '_blank', 'noopener,noreferrer') }
+    }
+  })
+  connect().catch(function(e){ status('status',String(e&&e.message||e),'error') })
+})()
+</script>
+</body>
+</html>

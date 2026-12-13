@@ -1,0 +1,854 @@
+"""inline_format 模块测试。"""
+
+import pytest
+from strange_uta_game.backend.domain.models import (
+    Character,
+    Ruby,
+    RubyPart,
+    TimeTagType,
+)
+from strange_uta_game.backend.domain.entities import Sentence
+from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+    _TAG_RE,
+    format_timestamp,
+    parse_timestamp,
+    encode_check_n,
+    decode_check_n,
+    split_into_moras,
+    split_ruby_for_checkpoints,
+    to_inline_text,
+    from_inline_text,
+    sentences_to_inline_text,
+    sentences_from_inline_text,
+)
+
+
+# ──────────────────────────────────────────────
+# 时间戳
+# ──────────────────────────────────────────────
+
+
+class TestTimestamp:
+    def test_format_zero(self):
+        assert format_timestamp(0) == "00:00:00"
+
+    def test_format_basic(self):
+        assert format_timestamp(14640) == "00:14:64"
+
+    def test_format_minutes(self):
+        # 3 min 25 sec 80 centis = 205800 ms
+        assert format_timestamp(205800) == "03:25:80"
+
+    def test_format_truncates_sub_centisecond_remainder(self):
+        assert format_timestamp(19) == "00:00:01"
+
+    def test_parse_basic(self):
+        assert parse_timestamp("00:14:64") == 14640
+
+    def test_parse_zero(self):
+        assert parse_timestamp("00:00:00") == 0
+
+    def test_parse_minutes(self):
+        assert parse_timestamp("03:25:80") == 205800
+
+    def test_roundtrip(self):
+        for ms in [0, 10, 100, 1000, 14640, 15610, 60000, 205800]:
+            assert parse_timestamp(format_timestamp(ms)) == ms
+
+    def test_parse_invalid(self):
+        with pytest.raises(ValueError):
+            parse_timestamp("invalid")
+
+
+# ──────────────────────────────────────────────
+# N 编码
+# ──────────────────────────────────────────────
+
+
+class TestCheckN:
+    def test_encode_normal(self):
+        assert encode_check_n(1, False) == "1"
+        assert encode_check_n(2, False) == "2"
+
+    def test_encode_line_end(self):
+        assert encode_check_n(1, True) == "10"
+        assert encode_check_n(2, True) == "20"
+
+    def test_encode_sentence_end_uses_separate_tag(self):
+        assert encode_check_n(1, False, True) == "1"
+        assert encode_check_n(2, False, True) == "2"
+
+    def test_encode_line_end_and_sentence_end(self):
+        assert encode_check_n(1, True, True) == "10"
+
+    def test_decode_normal(self):
+        assert decode_check_n("1") == (1, False, False)
+        assert decode_check_n("2") == (2, False, False)
+
+    def test_decode_line_end(self):
+        assert decode_check_n("10") == (1, True, False)
+        assert decode_check_n("20") == (2, True, False)
+
+    def test_roundtrip(self):
+        for count in [1, 2, 3]:
+            for le in [True, False]:
+                encoded = encode_check_n(count, le)
+                assert decode_check_n(encoded) == (count, le, False)
+
+
+# ──────────────────────────────────────────────
+# Mora 分割
+# ──────────────────────────────────────────────
+
+
+class TestMoraSplit:
+    def test_basic_hiragana(self):
+        assert split_into_moras("やわ") == ["や", "わ"]
+
+    def test_small_kana(self):
+        assert split_into_moras("しゃ") == ["しゃ"]
+
+    def test_mixed(self):
+        assert split_into_moras("てい") == ["て", "い"]
+
+    def test_long_vowel(self):
+        assert split_into_moras("かー") == ["かー"]
+
+    def test_empty(self):
+        assert split_into_moras("") == []
+
+    def test_complex(self):
+        # しゃてい → [しゃ, て, い]
+        assert split_into_moras("しゃてい") == ["しゃ", "て", "い"]
+
+
+class Testsplit_ruby_for_checkpoints:
+    def test_single_cp(self):
+        assert split_ruby_for_checkpoints("やわ", 1) == ["やわ"]
+
+    def test_matching_moras(self):
+        assert split_ruby_for_checkpoints("やわ", 2) == ["や", "わ"]
+
+    def test_complex_moras(self):
+        # しゃてい → 3 moras → 3 cps matches
+        assert split_ruby_for_checkpoints("しゃてい", 3) == ["しゃ", "て", "い"]
+
+    def test_uneven_split(self):
+        # 4 chars, 2 cps → ["ab", "cd"]
+        result = split_ruby_for_checkpoints("abcd", 2)
+        assert result == ["ab", "cd"]
+
+    def test_pad_with_placeholder_not_empty(self):
+        """mora 数 < cp 数：补占位符（停顿符）而非空串"""
+        assert split_ruby_for_checkpoints("す", 3) == ["す", "^", "^"]
+
+
+class TestSplitRubySegments:
+    """split_ruby_segments — 对话框预览与写回共用的分段函数"""
+
+    def test_empty_input_returns_empty(self):
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("", 2, "direct") == []
+        assert split_ruby_segments("  ", 2, "mora") == []
+
+    def test_leading_trailing_spaces_preserved(self):
+        """头尾空格与中间空格同为实义字符，只参与空白判断不剥离"""
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments(" す", 1, "direct") == [" す"]
+        assert split_ruby_segments("す ", 1, "direct") == ["す "]
+        assert split_ruby_segments(" あ,い ", 2, "direct") == [" あ", "い "]
+        assert split_ruby_segments(" す", 1, "mora") == [" す"]
+        assert split_ruby_segments(" す", 1, "char") == [" す"]
+        assert split_ruby_segments("す ", 2, "char") == ["す", " "]
+
+    def test_direct_empty_segments_become_placeholder(self):
+        """direct 模式：连续/尾随逗号的空段解析为占位符，不静默丢弃"""
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("す,,", 3, "direct") == ["す", "^", "^"]
+
+    def test_direct_pads_to_check_count(self):
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("す", 3, "direct") == ["す", "^", "^"]
+
+    def test_direct_merges_excess_into_tail(self):
+        """direct 段数 > check_count：合并尾段（与 set_check_count 收口一致）"""
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("わ,た,し", 2, "direct") == ["わ", "たし"]
+
+    def test_direct_check_count_zero_keeps_user_segments(self):
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("ゆ,め", 0, "direct") == ["ゆ", "め"]
+
+    def test_mora_pads_with_placeholder(self):
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("す", 3, "mora") == ["す", "^", "^"]
+
+    def test_char_pads_with_placeholder(self):
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        assert split_ruby_segments("す", 3, "char") == ["す", "^", "^"]
+
+    def test_placeholder_roundtrip_idempotent(self):
+        """对话框「不改内容点确定」幂等：显示文本重解析得到相同 parts"""
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        parts = ["す", "^", "^"]
+        display = ",".join(parts)  # 对话框显示协议
+        for mode in ("direct", "mora", "char"):
+            assert split_ruby_segments(display, 3, mode) == parts, mode
+
+    def test_edge_space_roundtrip_idempotent(self):
+        """含头尾空格的显示文本重解析得到相同 parts（direct 显示协议）"""
+        from strange_uta_game.backend.infrastructure.parsers.inline_format import (
+            split_ruby_segments,
+        )
+        parts = [" あ", "い "]
+        display = ",".join(parts)
+        assert split_ruby_segments(display, 2, "direct") == parts
+
+
+# ──────────────────────────────────────────────
+# 序列化 (to_inline_text)
+# ──────────────────────────────────────────────
+
+
+def _make_sentence(text, singer_id="s1", characters=None):
+    """辅助函数: 创建测试用 Sentence。"""
+    if characters is None:
+        characters = [
+            Character(char=ch, check_count=1, singer_id=singer_id) for ch in text
+        ]
+    return Sentence(singer_id=singer_id, characters=characters)
+
+
+class TestToInlineText:
+    def test_simple_chars_no_timetags(self):
+        sentence = _make_sentence("abc")
+        result = to_inline_text(sentence)
+        assert result == "[1]a[1]b[1]c"
+
+    def test_char_with_timetag(self):
+        sentence = _make_sentence(
+            "な",
+            characters=[
+                Character(char="な", check_count=1, timestamps=[15760], singer_id="s1")
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result == "[1|00:15:76]な"
+
+    def test_normal_char_export_does_not_encode_line_end(self):
+        sentence = _make_sentence(
+            "x",
+            characters=[
+                Character(
+                    char="x",
+                    check_count=1,
+                    timestamps=[10000],
+                    is_line_end=True,
+                    singer_id="s1",
+                )
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result == "[1|00:10:00]x"
+
+    def test_sentence_end_char(self):
+        sentence = _make_sentence(
+            "x",
+            characters=[
+                Character(
+                    char="x",
+                    check_count=1,
+                    timestamps=[10000],
+                    sentence_end_ts=12000,
+                    is_sentence_end=True,
+                    singer_id="s1",
+                )
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result == "[1|00:10:00]x[10|00:12:00]"
+
+    def test_normal_char_export_uses_all_checkpoints(self):
+        """F1：N 按 check_count 输出，其余时间戳用无前缀 [ts] 补充标签，
+        多拍字符 round-trip 不丢节奏点。"""
+        sentence = _make_sentence(
+            "x",
+            characters=[
+                Character(
+                    char="x", check_count=2, timestamps=[1000, 2000], singer_id="s1"
+                )
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result == "[2|00:01:00]x[00:02:00]"
+        restored = from_inline_text(result, singer_id="s1")
+        assert restored.characters[0].check_count == 2
+        assert restored.characters[0].timestamps == [1000, 2000]
+
+    def test_normal_char_export_caps_n_at_nine(self):
+        """N 与停顿点标记 [10] 冲突，与 ruby node 路径一致封顶 9。"""
+        sentence = _make_sentence(
+            "x",
+            characters=[
+                Character(
+                    char="x",
+                    check_count=12,
+                    timestamps=list(range(1000, 13000, 1000)),
+                    singer_id="s1",
+                )
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result.startswith("[9|")
+
+    def test_ruby_single_char(self):
+        sentence = _make_sentence(
+            "柔",
+            characters=[
+                Character(
+                    char="柔",
+                    check_count=2,
+                    timestamps=[14640, 15610],
+                    ruby=Ruby(parts=[RubyPart(text="や"), RubyPart(text="わ")]),
+                    singer_id="s1",
+                )
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result == "{柔|[2|00:14:64]や[00:15:61]わ}"
+
+    def test_rest_char(self):
+        sentence = _make_sentence(
+            "▨",
+            characters=[
+                Character(
+                    char="▨",
+                    check_count=1,
+                    timestamps=[16500],
+                    is_line_end=True,
+                    is_rest=True,
+                    singer_id="s1",
+                )
+            ],
+        )
+        result = to_inline_text(sentence)
+        assert result == "[1|00:16:50]▨"
+
+
+# ──────────────────────────────────────────────
+# 反序列化 (from_inline_text)
+# ──────────────────────────────────────────────
+
+
+class TestFromInlineText:
+    def test_simple_char(self):
+        sentence = from_inline_text("[1|00:15:76]な", singer_id="s1")
+        assert sentence.chars == ["な"]
+        assert sentence.text == "な"
+        assert len(sentence.characters) == 1
+        assert sentence.characters[0].check_count == 1
+        assert sentence.characters[0].is_line_end is False
+        assert len(sentence.characters[0].timestamps) == 1
+        assert sentence.characters[0].timestamps[0] == 15760
+
+    def test_line_end(self):
+        sentence = from_inline_text("[10|00:10:00]x", singer_id="s1")
+        assert sentence.characters[0].is_line_end is True
+        assert sentence.characters[0].is_sentence_end is False
+        assert sentence.characters[0].check_count == 1
+
+    def test_sentence_end(self):
+        sentence = from_inline_text("[1|00:10:00]x[10|00:12:00]", singer_id="s1")
+        assert sentence.characters[0].is_sentence_end is True
+        assert sentence.characters[0].is_line_end is False
+        assert sentence.characters[0].check_count == 1
+        assert sentence.characters[0].timestamps == [10000]
+        assert sentence.characters[0].sentence_end_ts == 12000
+
+    def test_rest_char(self):
+        sentence = from_inline_text("[10|00:16:50]▨", singer_id="s1")
+        assert sentence.chars == ["▨"]
+        assert sentence.characters[0].is_rest is True
+        assert sentence.characters[0].is_line_end is True
+
+    def test_ruby_group(self):
+        sentence = from_inline_text("{柔|[2|00:14:64]や[00:15:61]わ}", singer_id="s1")
+        assert sentence.chars == ["柔"]
+        assert sentence.text == "柔"
+        assert len(sentence.rubies) == 1
+        # 新 API：parts 结构化存储
+        assert sentence.rubies[0].text == "やわ"
+        assert [p.text for p in sentence.rubies[0].parts] == ["や", "わ"]
+        assert sentence.characters[0].ruby.text == "やわ"
+        assert sentence.characters[0].check_count == 2
+        assert len(sentence.characters[0].timestamps) == 2
+        assert sentence.characters[0].timestamps[0] == 14640
+        assert sentence.characters[0].timestamps[1] == 15610
+
+    def test_multi_char_ruby(self):
+        text = "{射程|[1|00:16:76]しゃ＋[2|00:16:89]て[00:17:19]い}"
+        sentence = from_inline_text(text, singer_id="s1")
+        assert sentence.chars == ["射", "程"]
+        assert sentence.text == "射程"
+        # 逐字模型中，"{射程|...}" 组会被拆分为逐字的 Ruby
+        assert len(sentence.rubies) == 2
+        # 射: cc=1 → ruby="しゃ"；程: cc=2 → parts=["て","い"]
+        assert sentence.rubies[0].text == "しゃ"
+        assert sentence.rubies[1].text == "てい"
+        assert [p.text for p in sentence.rubies[1].parts] == ["て", "い"]
+        # 射: 1 cp, 程: 2 cps
+        assert sentence.characters[0].check_count == 1
+        assert sentence.characters[1].check_count == 2
+        # 3 timestamps total
+        assert sum(len(c.all_timestamps) for c in sentence.characters) == 3
+
+    def test_mixed_line(self):
+        """测试用户给出的完整示例格式。"""
+        text = (
+            "{柔|[2|00:14:64]や[00:15:61]わ}"
+            "[1|00:15:76]な"
+            "[10|00:16:50]▨"
+            "{射程|[1|00:16:76]しゃ＋[2|00:16:89]て[00:17:19]い}"
+        )
+        sentence = from_inline_text(text, singer_id="s1")
+        assert sentence.chars == ["柔", "な", "▨", "射", "程"]
+        # 柔(1), 射(1), 程(1) -> 3 rubies total
+        assert len(sentence.rubies) == 3
+        # 新 API：parts 结构化存储，text 属性拼接
+        assert sentence.rubies[0].text == "やわ"
+        assert sentence.rubies[1].text == "しゃ"
+        assert sentence.rubies[2].text == "てい"
+        # check_counts: 柔(2), な(1), ▨(1,le), 射(1), 程(2)
+        assert [c.check_count for c in sentence.characters] == [2, 1, 1, 1, 2]
+        assert sentence.characters[2].is_line_end is True
+        assert sentence.characters[2].is_rest is True
+        # 7 timestamps total
+        assert sum(len(c.all_timestamps) for c in sentence.characters) == 7
+
+
+# ──────────────────────────────────────────────
+# 往返 (roundtrip)
+# ──────────────────────────────────────────────
+
+
+class TestRoundtrip:
+    def test_simple_roundtrip(self):
+        original = _make_sentence(
+            "なは",
+            characters=[
+                Character(char="な", check_count=1, timestamps=[1000], singer_id="s1"),
+                Character(
+                    char="は",
+                    check_count=1,
+                    timestamps=[2000],
+                    is_line_end=True,
+                    singer_id="s1",
+                ),
+            ],
+        )
+        text = to_inline_text(original)
+        restored = from_inline_text(text, singer_id="s1")
+        assert restored.chars == original.chars
+        assert len(restored.characters) == len(original.characters)
+        for r, o in zip(restored.characters, original.characters):
+            assert r.check_count == o.check_count
+            assert r.is_sentence_end == o.is_sentence_end
+            assert r.timestamps == o.timestamps
+
+    def test_sentence_end_roundtrip(self):
+        original = _make_sentence(
+            "あい",
+            characters=[
+                Character(
+                    char="あ",
+                    check_count=1,
+                    timestamps=[1000],
+                    sentence_end_ts=1500,
+                    is_sentence_end=True,
+                    singer_id="s1",
+                ),
+                Character(
+                    char="い",
+                    check_count=1,
+                    timestamps=[2000],
+                    is_line_end=True,
+                    singer_id="s1",
+                ),
+            ],
+        )
+        text = to_inline_text(original)
+        restored = from_inline_text(text, singer_id="s1")
+        assert restored.characters[0].is_sentence_end is True
+        assert restored.characters[0].is_line_end is False
+        assert restored.characters[0].sentence_end_ts == 1500
+        assert restored.characters[1].is_line_end is False
+
+    def test_ruby_roundtrip(self):
+        original = _make_sentence(
+            "柔な",
+            characters=[
+                Character(
+                    char="柔",
+                    check_count=2,
+                    timestamps=[14640, 15610],
+                    ruby=Ruby(parts=[RubyPart(text="や"), RubyPart(text="わ")]),
+                    singer_id="s1",
+                ),
+                Character(
+                    char="な",
+                    check_count=1,
+                    timestamps=[15760],
+                    is_line_end=True,
+                    singer_id="s1",
+                ),
+            ],
+        )
+        text = to_inline_text(original)
+        restored = from_inline_text(text, singer_id="s1")
+        assert restored.chars == original.chars
+        assert len(restored.rubies) == 1
+        # 新 API：roundtrip 保留 parts 结构
+        assert restored.rubies[0].text == "やわ"
+        assert [p.text for p in restored.rubies[0].parts] == ["や", "わ"]
+        assert sum(len(c.all_timestamps) for c in restored.characters) == 3
+
+    def test_placeholder_part_kept_verbatim(self):
+        """RL 编辑模式面向打轴软件（RhythmicaLyrics）：停顿符占位
+        part 原样保留在导出中，roundtrip 逐字不丢。"""
+        original = _make_sentence(
+            "寿",
+            characters=[
+                Character(
+                    char="寿",
+                    check_count=3,
+                    timestamps=[5000, 5150, 5300],
+                    ruby=Ruby(
+                        parts=[
+                            RubyPart(text="す"),
+                            RubyPart(text="^"),
+                            RubyPart(text="^"),
+                        ]
+                    ),
+                    singer_id="s1",
+                )
+            ],
+        )
+        text = to_inline_text(original)
+        assert text == "{寿|[3|00:05:00]す[00:05:15]^[00:05:30]^}"
+        restored = from_inline_text(text, singer_id="s1")
+        ch = restored.characters[0]
+        assert ch.check_count == 3
+        assert [p.text for p in ch.ruby.parts] == ["す", "^", "^"]
+        assert ch.timestamps == [5000, 5150, 5300]
+
+    def test_import_restores_empty_segment_in_place(self):
+        """空段（手写/外部文件）按占位符还原且补齐到 N，维持不变式。"""
+        sentence = from_inline_text("{漢|[2|00:05:00]か[00:05:15]}", "s1")
+        ch = sentence.characters[0]
+        assert ch.check_count == 2
+        assert [p.text for p in ch.ruby.parts] == ["か", "^"]
+        assert ch.timestamps == [5000, 5150]
+
+        sentence = from_inline_text("{漢|[2]か}", "s1")
+        ch = sentence.characters[0]
+        assert ch.check_count == 2
+        assert [p.text for p in ch.ruby.parts] == ["か", "^"]
+
+    def test_multiline_roundtrip(self):
+        sentences = [
+            _make_sentence(
+                "あ",
+                characters=[
+                    Character(
+                        char="あ", check_count=1, timestamps=[1000], singer_id="s1"
+                    )
+                ],
+            ),
+            _make_sentence(
+                "い",
+                characters=[
+                    Character(
+                        char="い", check_count=1, timestamps=[2000], singer_id="s1"
+                    )
+                ],
+            ),
+        ]
+        text = sentences_to_inline_text(sentences)
+        restored = sentences_from_inline_text(text, singer_id="s1")
+        assert len(restored) == 2
+        assert restored[0].chars == ["あ"]
+        assert restored[1].chars == ["い"]
+
+
+# ──────────────────────────────────────────────
+# E4 / E7 / F1 / RL Ruby / F11 / F15 回归
+# ──────────────────────────────────────────────
+
+
+class TestMalformedInputE4:
+    """E4：反序列化对畸形输入降级处理，不抛裸 ValueError。"""
+
+    def test_unclosed_brace_degrades_to_plain_text(self):
+        sentence = from_inline_text("{未闭合[1|00:00:01]x", singer_id="s1")
+        assert "".join(sentence.chars) == "{未闭合x"
+
+    def test_ruby_group_without_pipe_degrades_to_plain(self):
+        sentence = from_inline_text("[1|00:00:01]あ{abc}[1|00:00:02]い", singer_id="s1")
+        assert sentence.chars == ["あ", "a", "b", "c", "い"]
+
+    def test_decode_check_n_accepts_e_suffix(self):
+        assert decode_check_n("1e") == (1, False, False)
+        assert decode_check_n("10e") == (1, True, False)
+
+    def test_decode_check_n_raises_parse_error_on_garbage(self):
+        from strange_uta_game.backend.infrastructure.parsers.lyric_parser import (
+            ParseError,
+        )
+
+        with pytest.raises(ParseError):
+            decode_check_n("xyz")
+
+    def test_ruby_group_with_garbage_n_degrades(self):
+        # `[zz]` 不匹配 _TAG_NO_TS_RE（\d+e?），整个 portion 按无 checkpoint 处理
+        sentence = from_inline_text("{漢|[2]かん}", singer_id="s1")
+        assert sentence.chars == ["漢"]
+        assert sentence.characters[0].check_count == 2
+
+
+class TestBareCharsKeptE7:
+    """E7：_parse_plain_segment 保留所有非 tag 裸字符（与导出对称）。"""
+
+    def test_musical_note_and_full_width_space_kept(self):
+        sentence = from_inline_text("♪\u3000[1|00:00:01]あ", singer_id="s1")
+        assert [c.char for c in sentence.characters] == ["♪", "\u3000", "あ"]
+        assert [c.check_count for c in sentence.characters] == [0, 0, 1]
+
+    def test_plain_only_line_round_trips(self):
+        original = from_inline_text("ただの文章", singer_id="s1")
+        assert original.text == "ただの文章"
+
+        exported = to_inline_text(original)
+        restored = from_inline_text(exported, singer_id="s1")
+        assert restored.text == "ただの文章"
+
+    def test_bare_rest_char_is_rest(self):
+        sentence = from_inline_text("あ▨い", singer_id="s1")
+        assert [c.is_rest for c in sentence.characters] == [False, True, False]
+
+
+class TestUntimedRubySyntax:
+    """无 ts 的 ruby 仅在开头写一次 [N]，并可按 N 恢复分段。"""
+
+    def test_untimed_multi_part_ruby_round_trip(self):
+        original = Character(
+            char="漢",
+            check_count=2,
+            timestamps=[],
+            ruby=Ruby(parts=[RubyPart(text="か"), RubyPart(text="ん")]),
+            singer_id="s1",
+        )
+        text = to_inline_text(_make_sentence("漢", characters=[original]))
+        assert text == "{漢|[2]かん}"
+
+        restored = from_inline_text(text, singer_id="s1")
+        ch = restored.characters[0]
+        assert ch.check_count == 2
+        assert [p.text for p in ch.ruby.parts] == ["か", "ん"]
+
+    def test_cc0_ruby_whole_reading_round_trip(self):
+        original = Character(
+            char="漢",
+            check_count=0,
+            timestamps=[],
+            ruby=Ruby(parts=[RubyPart(text="かな")]),
+            singer_id="s1",
+        )
+        text = to_inline_text(_make_sentence("漢", characters=[original]))
+        assert text == "{漢|[0]かな}"
+
+        restored = from_inline_text(text, singer_id="s1")
+        ch = restored.characters[0]
+        assert ch.check_count == 0
+        assert [p.text for p in ch.ruby.parts] == ["かな"]
+
+    def test_partial_ts_ruby_parts_not_merged(self):
+        """部分拍有 ts 时，尾部读音仍按首个 N 恢复 RubyPart。"""
+        original = Character(
+            char="漢",
+            check_count=3,
+            timestamps=[5000],
+            ruby=Ruby(parts=[RubyPart(text="か"), RubyPart(text="ん"), RubyPart(text="ぬ")]),
+            singer_id="s1",
+        )
+        text = to_inline_text(_make_sentence("漢", characters=[original]))
+        assert text == "{漢|[3|00:05:00]かんぬ}"
+
+        restored = from_inline_text(text, singer_id="s1")
+        ch = restored.characters[0]
+        assert ch.check_count == 3
+        assert [p.text for p in ch.ruby.parts] == ["か", "ん", "ぬ"]
+        assert ch.timestamps == [5000]
+
+    def test_rl_export_does_not_repeat_n_for_each_ruby_part(self):
+        sentence = _make_sentence(
+            "本当の声",
+            characters=[
+                Character(
+                    char="本",
+                    check_count=2,
+                    ruby=Ruby(parts=[RubyPart(text="ほ"), RubyPart(text="ん")]),
+                    singer_id="s1",
+                ),
+                Character(
+                    char="当",
+                    check_count=2,
+                    ruby=Ruby(parts=[RubyPart(text="と"), RubyPart(text="う")]),
+                    singer_id="s1",
+                ),
+                Character(char="の", check_count=1, singer_id="s1"),
+                Character(
+                    char="声",
+                    check_count=2,
+                    ruby=Ruby(parts=[RubyPart(text="こ"), RubyPart(text="え")]),
+                    singer_id="s1",
+                ),
+            ],
+        )
+
+        exported = to_inline_text(sentence)
+        assert exported == "{本|[2]ほん}{当|[2]とう}[1]の{声|[2]こえ}"
+
+        restored = from_inline_text(exported, singer_id="s1")
+        assert [p.text for p in restored.characters[0].ruby.parts] == ["ほ", "ん"]
+        assert [p.text for p in restored.characters[1].ruby.parts] == ["と", "う"]
+        assert [p.text for p in restored.characters[3].ruby.parts] == ["こ", "え"]
+
+    def test_linked_rl_export_writes_one_n_per_display_character(self):
+        shibu = Character(
+            char="渋",
+            check_count=2,
+            ruby=Ruby(parts=[RubyPart(text="し"), RubyPart(text="ぶ")]),
+            singer_id="s1",
+        )
+        shibu.linked_to_next = True
+        sentence = _make_sentence(
+            "渋谷の街",
+            characters=[
+                shibu,
+                Character(
+                    char="谷",
+                    check_count=1,
+                    ruby=Ruby(parts=[RubyPart(text="や")]),
+                    singer_id="s1",
+                ),
+                Character(char="の", check_count=1, singer_id="s1"),
+                Character(
+                    char="街",
+                    check_count=2,
+                    ruby=Ruby(parts=[RubyPart(text="ま"), RubyPart(text="ち")]),
+                    singer_id="s1",
+                ),
+            ],
+        )
+
+        exported = to_inline_text(sentence)
+        assert exported == "{渋谷|[2]しぶ＋[1]や}[1]の{街|[2]まち}"
+
+        restored = from_inline_text(exported, singer_id="s1")
+        assert restored.characters[0].linked_to_next is True
+        assert [p.text for p in restored.characters[0].ruby.parts] == ["し", "ぶ"]
+        assert [p.text for p in restored.characters[1].ruby.parts] == ["や"]
+        assert [p.text for p in restored.characters[3].ruby.parts] == ["ま", "ち"]
+
+
+class TestLinkedGroupRubyNodeF1:
+    """F1：含 cc>0 成员的无注音连词组走 ruby node 路径，
+    连词关系与多 cp 节奏点 round-trip 不丢。"""
+
+    def test_non_ruby_linked_group_multi_cp_round_trip(self):
+        a = Character(char="あ", check_count=1, timestamps=[1000], singer_id="s1")
+        a.linked_to_next = True
+        b = Character(char="い", check_count=1, timestamps=[2000], singer_id="s1")
+        text = to_inline_text(_make_sentence("あい", characters=[a, b]))
+        assert text == "{あい|[1|00:01:00]＋[1|00:02:00]}"
+
+        restored = from_inline_text(text, singer_id="s1")
+        assert [c.char for c in restored.characters] == ["あ", "い"]
+        assert [c.check_count for c in restored.characters] == [1, 1]
+        assert [c.timestamps for c in restored.characters] == [[1000], [2000]]
+        assert restored.characters[0].linked_to_next is True
+
+    def test_all_cc0_group_stays_normal_node(self):
+        a = Character(char="あ", check_count=0, singer_id="s1")
+        a.linked_to_next = True
+        b = Character(char="い", check_count=0, singer_id="s1")
+        text = to_inline_text(_make_sentence("あい", characters=[a, b]))
+        assert text == "あい"
+
+
+class TestReservedCharGracefulDegradation:
+    """正文含结构字符 { } |：全角形近字转义已按上游评审移除
+    （单向映射会在导入时永久改写歌词里合法的全角字符）。
+    含保留字符的行 round-trip 会失真（降级为注音/普通字符），
+    但导入不得崩溃——优雅降级，待格式级转义设计。"""
+
+    def test_reserved_chars_no_crash(self):
+        chars = [Character(char=ch, check_count=0, singer_id="s1") for ch in "a{b|c}d"]
+        text = to_inline_text(_make_sentence("a{b|c}d", characters=chars))
+        assert text == "a{b|c}d"
+
+        restored = from_inline_text(text, singer_id="s1")
+        # {b|c} 被按注音组解析，正文降级为 a b d，不抛异常
+        assert [c.char for c in restored.characters] == ["a", "b", "d"]
+
+    def test_reserved_char_in_ruby_text_no_crash(self):
+        # 注音文本中的 `|` 在 inline 格式里无害（竖线只在组首分隔
+        # 显示字与注音），round-trip 保持
+        original = Character(
+            char="漢",
+            check_count=1,
+            timestamps=[1000],
+            ruby=Ruby(parts=[RubyPart(text="か|ん")]),
+            singer_id="s1",
+        )
+        text = to_inline_text(_make_sentence("漢", characters=[original]))
+        restored = from_inline_text(text, singer_id="s1")
+        assert restored.characters[0].ruby.text == "か|ん"
+
+
+class TestWideMinuteTimestampF15:
+    """F15：分钟 ≥100 的时间戳（长曲）导出后能被自家 _TAG_RE 读回。"""
+
+    def test_format_100_minutes_matches_tag_re(self):
+        ts_str = format_timestamp(6_000_000)  # 100 分钟
+        assert ts_str == "100:00:00"
+        assert _TAG_RE.match(f"[{ts_str}]")
+
+    def test_round_trip_long_song(self):
+        original = Character(
+            char="あ",
+            check_count=1,
+            timestamps=[6_000_000],
+            singer_id="s1",
+        )
+        text = to_inline_text(_make_sentence("あ", characters=[original]))
+        restored = from_inline_text(text, singer_id="s1")
+        assert restored.characters[0].timestamps == [6_000_000]

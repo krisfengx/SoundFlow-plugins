@@ -1,0 +1,464 @@
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QScrollArea, QWidget
+
+from krok_helper import gui_qt
+from krok_helper.global_settings import page as settings_page
+from krok_helper.settings import AppSettings
+from krok_helper.updater.settings import UpdaterSettings
+
+
+class _SettingsHost(QWidget):
+    """满足 ``SettingsHost`` 的最小替身 —— 对话框只能碰到这些。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings = AppSettings()
+        self.ffmpeg_dir_text = ""
+        self.output_name_mode_value = "fixed"
+        self.on_name_template_value = "{video_name}_on"
+        self.off_name_template_value = "{video_name}_off"
+        self.lyrics_timing_reload_count = 0
+
+    def install_single_click_combo_behavior(self, _combo: QWidget) -> None:
+        pass
+
+    def set_ui_language(self, code: str) -> None:
+        self.settings.ui_language = code
+
+    def set_ui_font_family(self, family: str) -> None:
+        self.settings.ui_font_family = family
+
+    def set_ffmpeg_dir(self, path) -> None:
+        # 与外壳的实现同义：None 表示"走系统 PATH"，记成空串。
+        self.ffmpeg_dir_text = str(path) if path is not None else ""
+
+    def sync_ffmpeg_labels(self) -> None:
+        pass
+
+    def sync_lyrics_timing_host_paths(self) -> None:
+        pass
+
+    def reload_lyrics_timing_settings(self) -> bool:
+        self.lyrics_timing_reload_count += 1
+        return True
+
+    def start_workbench_update_check(self, *, manual: bool) -> None:
+        pass
+
+    def build_alignment_settings_fragment(self, parent=None) -> QWidget:
+        return QWidget(parent)
+
+    def collect_page_settings(self) -> None:
+        pass
+
+
+def _open_global_settings_dialog(monkeypatch, *, host_stylesheet=None):
+    app = QApplication.instance() or QApplication([])
+    captured: dict[str, settings_page.QDialog] = {}
+
+    monkeypatch.setattr(
+        settings_page,
+        "ensure_updater_settings",
+        lambda _settings: UpdaterSettings(),
+    )
+
+    def capture_dialog(dialog: settings_page.QDialog) -> int:
+        captured["dialog"] = dialog
+        dialog.show()
+        app.processEvents()
+        return 0
+
+    monkeypatch.setattr(settings_page.ModelessDialog, "exec", capture_dialog)
+
+    host = _SettingsHost()
+    if host_stylesheet is not None:
+        host.setStyleSheet(host_stylesheet)
+    settings_page.SettingsDialogs(host=host, parent=host).open_global_settings()
+
+    return app, captured["dialog"], host
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows text rendering")
+def test_settings_interface_uses_physical_text_size_for_each_role(qapp, monkeypatch):
+    from PyQt6.QtGui import QFont, QFontDatabase, QFontInfo
+    from PyQt6.QtWidgets import QAbstractButton
+    from qfluentwidgets import fontFamilies, setFontFamilies
+    from krok_helper.theme_workbench import build_app_qss
+    from krok_helper.ui_kit import workbench_ui_fonts
+
+    family = "Microsoft YaHei UI"
+    if family not in QFontDatabase.families():
+        pytest.skip("requires the Windows Microsoft YaHei UI font")
+    original_families = fontFamilies()
+    try:
+        setFontFamilies([family])
+        workbench_ui_fonts().refresh()
+        _, dialog, host = _open_global_settings_dialog(monkeypatch, host_stylesheet=build_app_qss())
+        pivot = dialog.findChild(settings_page.Pivot)
+        tab = next(button for button in pivot.findChildren(QAbstractButton) if button.text() == "界面")
+        tab.click()
+        qapp.processEvents()
+        card = dialog.findChild(settings_page.ComboBox, "WorkbenchLanguageCombo").parentWidget()
+        for control in (dialog.findChild(settings_page.SubtitleLabel), tab, card.titleLabel, card.contentLabel):
+            assert control.isVisible()
+            font = control.font()
+            assert QFontInfo(font).family() == family
+            assert font.weight() == QFont.Weight.Normal
+            ppem = int(font.pixelSize() * control.devicePixelRatioF() + 0.5)
+            expected = (QFont.HintingPreference.PreferNoHinting if ppem > 21
+                        else QFont.HintingPreference.PreferVerticalHinting)
+            assert font.hintingPreference() == expected, (control.text(), ppem)
+        dialog.close()
+        host.close()
+    finally:
+        setFontFamilies(original_families)
+
+
+def test_imported_sug_settings_are_applied_without_restart(monkeypatch) -> None:
+    QApplication.instance() or QApplication([])
+    host = _SettingsHost()
+    messages: list[str] = []
+    saved: list[AppSettings] = []
+    report = {
+        "imported": ["config.json", "singers.json"],
+        "missing": [],
+        "errors": [],
+        "skipped_unknown_keys": [],
+        "added_dict_entries": 0,
+        "added_singers": 2,
+    }
+    monkeypatch.setattr(
+        settings_page.QFileDialog,
+        "getExistingDirectory",
+        lambda *_args, **_kwargs: "D:/legacy-sug",
+    )
+    monkeypatch.setattr(settings_page, "ask_fluent_confirm", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(settings_page, "import_legacy_sug_settings", lambda *_args: report)
+    monkeypatch.setattr(settings_page, "save_app_settings", lambda settings: saved.append(settings))
+    monkeypatch.setattr(
+        settings_page,
+        "show_fluent_info",
+        lambda _parent, message: messages.append(message),
+    )
+
+    settings_page.SettingsDialogs(host=host, parent=host)._import_legacy_sug_for_dialog(host)
+
+    assert saved == [host.settings]
+    assert host.lyrics_timing_reload_count == 1
+    assert messages and "已立即应用到打轴模块，无需重启工作台" in messages[0]
+    host.close()
+
+
+def test_global_settings_actions_stay_outside_scroll_area(monkeypatch) -> None:
+    _app, dialog, host = _open_global_settings_dialog(monkeypatch)
+    scroll_areas = dialog.findChildren(QScrollArea)
+    buttons = {button.text(): button for button in dialog.findChildren(settings_page.QPushButton)}
+
+    assert scroll_areas
+    save_button = buttons["保存设置"]
+    close_button = buttons["关闭"]
+
+    for scroll in scroll_areas:
+        assert not scroll.isAncestorOf(save_button)
+        assert not scroll.isAncestorOf(close_button)
+
+    settings_stack = dialog.findChild(settings_page.QStackedWidget)
+    assert settings_stack is not None
+    stack_top = settings_stack.mapTo(dialog, settings_stack.rect().topLeft()).y()
+    save_center = save_button.mapTo(dialog, save_button.rect().center())
+    close_center = close_button.mapTo(dialog, close_button.rect().center())
+    assert save_center.y() < stack_top
+    assert save_center.x() > dialog.width() / 2
+    assert save_center.x() < close_center.x()
+
+    dialog.close()
+    host.close()
+
+
+def test_application_update_controls_use_setting_cards(monkeypatch) -> None:
+    app, dialog, host = _open_global_settings_dialog(monkeypatch)
+    settings_stack = dialog.findChild(settings_page.QStackedWidget)
+    assert settings_stack is not None
+    settings_stack.setCurrentIndex(2)
+    app.processEvents()
+
+    update_group = next(
+        group
+        for group in dialog.findChildren(settings_page.SettingCardGroup)
+        if group.titleLabel.text() == "应用更新"
+    )
+    # ExpandLayout.count() 不报告 widget 数量，改为按创建顺序遍历子 SettingCard。
+    cards = update_group.findChildren(settings_page.SettingCard)
+    assert [card.titleLabel.text() for card in cards] == [
+        "启用工作台自动更新",
+        "启动时静默检查更新",
+        "启动检查间隔",
+        "更新源优先级",
+        "立即检查更新",
+    ]
+
+    # 两个开关卡使用 SwitchButton；间隔 / 顺序 / 立即检查卡保留原有控件。
+    assert len(update_group.findChildren(settings_page.SwitchButton)) == 2
+
+    buttons = {button.text() for button in update_group.findChildren(settings_page.QPushButton)}
+    assert {"编辑顺序", "检查更新"} <= buttons
+
+    interval_edits = [
+        edit
+        for edit in update_group.findChildren(settings_page.QLineEdit)
+        if edit.text() == str(UpdaterSettings().min_check_interval_hours)
+    ]
+    assert interval_edits
+
+    dialog.close()
+    host.close()
+
+
+def test_card_height_recovers_after_narrow_first_measurement() -> None:
+    """构造期卡宽很窄时量出的多行标题高度，不能在拿到真实宽度后残留。"""
+    app = QApplication.instance() or QApplication([])
+    card = settings_page.SettingCard(settings_page.FIF.MOVE, "更新源优先级", "腾讯 CNB（国内推荐） → GitHub Release（官方）")
+    card.resize(100, card.height())
+    settings_page.relax_setting_card_height(card)
+    assert card.titleLabel.minimumHeight() > card.titleLabel.fontMetrics().height()
+
+    settings_page.relax_setting_card_height(card, available_width=740)
+
+    assert card.titleLabel.minimumHeight() == card.titleLabel.fontMetrics().height()
+    assert card.height() == 70
+    card.close()
+    app.processEvents()
+
+
+@pytest.fixture
+def ui_font_catalog(monkeypatch):
+    monkeypatch.setattr(settings_page, "QFontDatabase", SimpleNamespace(
+        families=lambda: ["Test UI Family", "Second Test UI Family"],
+        isSmoothlyScalable=lambda family: True,
+        isPrivateFamily=lambda family: False,
+    ))
+
+
+def test_language_switch_preserves_open_settings_drafts_and_scroll(qapp, monkeypatch, ui_font_catalog) -> None:
+    from PyQt6.QtCore import QTranslator
+    from krok_helper import localization
+
+    host = _SettingsHost()
+    dialogs = settings_page.SettingsDialogs(host=host, parent=host)
+    catalogs = {"zh_CN": None}
+    for code in ("en_US", "ja_JP"):
+        catalog = QTranslator()
+        assert catalog.load(str(localization._CATALOG_DIR / f"workbench.{code}.qm"))
+        catalogs[code] = catalog
+    monkeypatch.setattr(localization, "_catalog", None)
+    calls = []
+    font_changes = []
+    missing_family = "Missing Test Family With An Exceptionally Long Name " * 3
+    host.settings.ui_font_family = missing_family
+
+    def choose(code):
+        calls.append(code)
+        host.settings.ui_language = code
+        monkeypatch.setattr(localization, "_catalog", catalogs[code])
+        dialogs.retranslate_ui()
+
+    def choose_font(family):
+        font_changes.append(family)
+        host.settings.ui_font_family = family
+
+    monkeypatch.setattr(host, "set_ui_language", choose)
+    monkeypatch.setattr(host, "set_ui_font_family", choose_font)
+    monkeypatch.setattr(settings_page, "ensure_updater_settings", lambda _: UpdaterSettings())
+
+    def exercise(dialog):
+        dialog.resize(820, 560)
+        dialog.show()
+        stack = dialog.findChild(settings_page.QStackedWidget)
+        stack.setCurrentIndex(2)
+        qapp.processEvents()
+        scroll = stack.currentWidget().verticalScrollBar()
+        scroll.setValue(40)
+        assert scroll.value() == 40
+        proxy = next(edit for edit in dialog.findChildren(settings_page.QLineEdit)
+                     if edit.placeholderText().startswith("http://"))
+        proxy.setText("http://手動.example:5432")
+        combo = dialog.findChild(settings_page.StyledComboBox, "WorkbenchLanguageCombo")
+        font_combo = dialog.findChild(settings_page.ComboBox, "WorkbenchFontCombo")
+        assert font_combo.currentData() == missing_family
+        assert font_combo.toolTip().startswith(missing_family)
+        assert font_combo.fontMetrics().horizontalAdvance(font_combo.text()) < font_combo.width()
+        update_status = next(label for label in dialog.findChildren(settings_page.QLabel)
+                             if label.text().startswith("当前版本 v"))
+        settings_page.set_update_status(update_status, "发现新版本 v{version}", version="10.0")
+        for code in ("en_US", "ja_JP", "zh_CN"):
+            combo.setCurrentIndex(combo.findData(code))
+            qapp.processEvents()
+            assert combo.currentData() == code
+            assert font_combo.currentData() == missing_family
+            assert font_combo.toolTip() == localization.tr("Settings", "{family}（不可用）").format(family=missing_family)
+            assert font_combo.itemText(0) == localization.tr("Settings", "跟随界面语言")
+            assert font_combo.accessibleName() == localization.tr("Settings", "界面字体")
+            assert stack.currentIndex() == 2
+            assert scroll.value() == 40
+            assert proxy.text() == "http://手動.example:5432"
+            assert dialog.windowTitle().endswith(localization.tr("Settings", "全局设置"))
+            assert update_status.text() == localization.tr("Shell", "发现新版本 v{version}").format(version="10.0")
+            for card in stack.currentWidget().findChildren(settings_page.SettingCard):
+                assert card.titleLabel.height() >= card.titleLabel.heightForWidth(card.titleLabel.width())
+        assert calls == ["en_US", "ja_JP", "zh_CN"]
+        assert not font_changes
+        font_combo.setCurrentIndex(1)
+        qapp.processEvents()
+        assert host.settings.ui_font_family == "Test UI Family"
+        font_combo.setCurrentIndex(0)
+        qapp.processEvents()
+        assert font_changes == ["Test UI Family", ""]
+        dialog.close()
+        return 0
+
+    monkeypatch.setattr(settings_page.ModelessDialog, "exec", exercise)
+    dialogs.open_global_settings()
+    host.close()
+
+
+def test_interface_font_syncs_across_open_settings_windows(qapp, monkeypatch, ui_font_catalog) -> None:
+    host = _SettingsHost()
+    dialogs = settings_page.SettingsDialogs(host=host, parent=host)
+    host.settings.ui_font_family = "Missing saved font"
+    calls = []
+    selectors = []
+
+    def apply_font(family):
+        calls.append(family)
+        host.settings.ui_font_family = family
+        dialogs.ui_font_family_changed.emit(family)
+
+    def exercise(dialog):
+        selectors.append(dialog.findChild(settings_page.ComboBox, "WorkbenchFontCombo"))
+        if len(selectors) == 1:
+            dialogs.open_global_settings()
+        else:
+            first, second = selectors
+            assert first.currentData() == second.currentData() == "Missing saved font"
+            first.setCurrentIndex(1)
+            qapp.processEvents()
+            assert first.currentData() == second.currentData() == "Test UI Family"
+            # Both user choices can be pending before the first font is applied.
+            first.setCurrentIndex(2)
+            second.setCurrentIndex(0)
+            qapp.processEvents()
+            assert first.currentData() == second.currentData() == ""
+        dialog.close()
+        return 0
+
+    monkeypatch.setattr(host, "set_ui_font_family", apply_font)
+    monkeypatch.setattr(settings_page, "ensure_updater_settings", lambda _: UpdaterSettings())
+    monkeypatch.setattr(settings_page.ModelessDialog, "exec", exercise)
+    dialogs.open_global_settings()
+    qapp.processEvents()
+    assert calls == ["Test UI Family", "Second Test UI Family", ""]
+    host.close()
+
+
+def test_saved_source_in_update_prompt_syncs_open_settings_page(qapp, monkeypatch) -> None:
+    """更新弹窗记住 CNB 后，已打开的设置页同步显示，再点保存仍保留该顺序。"""
+    from krok_helper.updater import settings as settings_module
+
+    host = _SettingsHost()
+    dialogs = settings_page.SettingsDialogs(host=host, parent=host)
+    preferred = ["github", "cnb"]
+    monkeypatch.setattr(settings_module, "save_app_settings", lambda _: None)
+
+    def change_source_while_page_is_open(dialog):
+        updated = UpdaterSettings.load(host.settings)
+        updated.source_order = preferred
+        updated.save(host.settings)
+        dialogs.source_order_saved.emit(preferred)
+        card = next(card for card in dialog.findChildren(settings_page.SettingCard)
+                    if card.titleLabel.text() == "更新源优先级")
+        assert card.contentLabel.text().startswith(settings_page.SOURCE_LABELS["github"])
+        next(button for button in dialog.findChildren(settings_page.QPushButton)
+             if button.text() == "保存设置").click()
+        return 0
+
+    monkeypatch.setattr(settings_page.ModelessDialog, "exec", change_source_while_page_is_open)
+    dialogs.open_global_settings()
+    assert UpdaterSettings.load(host.settings).source_order == preferred
+    host.close()
+
+
+def test_using_system_path_saves_empty_ffmpeg_directory(monkeypatch) -> None:
+    app, dialog, host = _open_global_settings_dialog(monkeypatch)
+    monkeypatch.setattr(UpdaterSettings, "save", lambda self, settings: None)
+    buttons = {button.text(): button for button in dialog.findChildren(settings_page.QPushButton)}
+
+    buttons["使用系统 PATH"].click()
+    buttons["保存设置"].click()
+    app.processEvents()
+
+    assert host.ffmpeg_dir_text == ""
+    assert host.settings.ffmpeg_dir == ""
+
+    dialog.close()
+    host.close()
+
+
+def test_set_ffmpeg_dir_accepts_none_as_system_path() -> None:
+    host = _SettingsHost()
+
+    host.set_ffmpeg_dir(None)
+
+    assert host.ffmpeg_dir_text == ""
+    host.close()
+
+
+def test_ffmpeg_setup_applies_and_saves_shared_configuration(monkeypatch, tmp_path) -> None:
+    from krok_helper import media_tools, media_tools_ui
+    from PyQt6.QtTest import QTest
+    from krok_helper.settings import load_app_settings
+
+    tool_dir = tmp_path / "FFmpeg" / "bin"
+    statuses = tuple(media_tools.ToolStatus(t, str(tool_dir / f"{t}.exe"), f"{t} version 9.0") for t in media_tools.TOOLS)
+    monkeypatch.setattr(media_tools_ui, "inspect_tools", lambda *_, **__: statuses)
+    app, dialog, host = _open_global_settings_dialog(monkeypatch)
+    controller = app._link_media_tools_controller()
+    card = next(card for card in dialog.findChildren(settings_page.PushSettingCard)
+                if card.titleLabel.text() == "FFmpeg 工具包")
+    card.button.click()
+    for _ in range(200):
+        QTest.qWait(10)
+        if not controller.is_busy():
+            break
+    controller.check(apply=True)
+    for _ in range(200):
+        QTest.qWait(10)
+        if not controller.is_busy():
+            break
+    assert not controller.is_busy()
+    assert host.ffmpeg_dir_text == str(tool_dir)
+    assert load_app_settings().ffmpeg_dir == str(tool_dir)
+    assert any(edit.text() == str(tool_dir) for edit in dialog.findChildren(settings_page.QLineEdit))
+    controller._dialog.close()
+    dialog.close()
+    host.close()
+
+
+def test_update_source_order_dialog_is_mask_free_and_modeless() -> None:
+    app = QApplication.instance() or QApplication([])
+    host = QWidget()
+    dialog = settings_page.UpdateSourceOrderDialog(["github", "ghproxy"], host)
+
+    assert isinstance(dialog, settings_page.ModelessDialog)
+    assert not dialog.isModal()
+    assert dialog.windowModality() == Qt.WindowModality.NonModal
+    assert host.isEnabled()
+
+    dialog.close()
+    host.close()
+    app.processEvents()

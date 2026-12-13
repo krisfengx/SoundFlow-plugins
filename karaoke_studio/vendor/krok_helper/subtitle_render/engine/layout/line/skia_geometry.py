@@ -1,0 +1,109 @@
+"""Canonical cell placement shared by final IR and collision measurements."""
+from dataclasses import dataclass
+import math
+from krok_helper.messages import SourceMessage
+from .skia_placement import place_horizontal_line
+from ...text.cell_positions import char_left_positions
+
+
+@dataclass(frozen=True)
+class LocalLineGeometry:
+    cells: tuple
+    ink: tuple | None
+    layout_width: float
+    visual_anchor: tuple[float, float] | None = None
+
+
+def outlined_cell_x(cell, radius):
+    left, top, right, bottom = cell['metrics']['ink']
+    if left < right and top < bottom:
+        x = cell['origin_x']
+        return x + left - radius, x + right + radius
+    return None
+
+
+def local_line_geometry(measured, style, *, char_gaps=None, letter_spacings=None):
+    cursor = 0
+    cells, ink_boxes = [], []
+    lefts = None
+    if char_gaps is not None:
+        if len(char_gaps) != len(measured.cells):
+            raise ValueError(SourceMessage('Skia 注音间距与正文单元数量不一致'))
+        lefts = char_left_positions(measured.widths, 0, False, style.letter_spacing_px,
+            char_gaps=char_gaps, n3_no_backtracking=style.layout_semantics == 'n3_1074')
+    for i, (metrics, width, offset) in enumerate(zip(measured.cells, measured.widths, measured.offsets, strict=True)):
+        if lefts is not None:
+            cursor = lefts[i]
+        x = cursor + offset
+        ink = metrics['ink']
+        visible = ink[2] > ink[0] and ink[3] > ink[1]
+        wipe_pad = measured.edge_sizes[i] // 2
+        if visible:
+            ink_boxes.append((x + ink[0], ink[1], x + ink[2], ink[3]))
+        cells.append({'metrics': metrics, 'run_index': measured.run_indices[i], 'origin_x': x,
+                      'wipe_left': x + ink[0] - wipe_pad if visible else cursor,
+                      'wipe_right': x + ink[2] + wipe_pad if visible else cursor + width})
+        if width > 0:
+            spacing = style.letter_spacing_px if letter_spacings is None else letter_spacings[i]
+            cursor += (max(width + spacing, 0)
+                       if lefts is None and i + 1 < len(measured.cells) else width)
+    if style.right_to_left:
+        # D2D prepares each unmirrored glyph in logical order, then moves its
+        # complete cell box to width-oldRight. Glyph bearings stay unchanged.
+        ink_boxes = []
+        for index, cell in enumerate(cells):
+            left = cell['origin_x'] - measured.offsets[index]
+            shift = cursor - (left + measured.widths[index]) - left
+            cell.update({key: cell[key] + shift for key in ('origin_x', 'wipe_left', 'wipe_right')})
+            bounds = cell['metrics']['ink']
+            if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                ink_boxes.append((cell['origin_x']+bounds[0], bounds[1],
+                                  cell['origin_x']+bounds[2], bounds[3]))
+    ink = (min(b[0] for b in ink_boxes), min(b[1] for b in ink_boxes),
+           max(b[2] for b in ink_boxes), max(b[3] for b in ink_boxes)) if ink_boxes else None
+    visual_anchor = None
+    if style.include_ruby_in_line_width and not style.vertical:
+        boxes = []
+        for cell, radius, width in zip(cells, measured.ink_outline_radii, measured.widths, strict=True):
+            if (box := outlined_cell_x(cell, radius)) is not None:
+                boxes.append(box)
+            metrics = cell['metrics']
+            if metrics.get('bitmap_guide') or 'vector_glyph_id' in metrics:
+                # A guide reserves its complete advance, including authored image margins.
+                left = cell['origin_x']
+                boxes.append((left, left + width))
+        if boxes:
+            visual_anchor = min(box[0] for box in boxes), max(box[1] for box in boxes)
+    return LocalLineGeometry(tuple(cells), ink, cursor, visual_anchor)
+
+
+def line_position(item, measured, local, width, height, *, inline_width=0):
+    return place_horizontal_line(item, measured.baseline_metrics, width=width, height=height,
+        ink_left=local.ink[0] if local.ink else 0,
+        ink_right=local.ink[2] if local.ink else max(local.layout_width, 1), layout_width=local.layout_width,
+        row_frame=measured.row_frame, inline_width=inline_width, anchor=local.visual_anchor)
+
+
+def positioned_cells(local, position):
+    return [{**cell, 'baseline_y': position.baseline_y,
+             **{key: cell[key] + position.offset_x for key in ('origin_x', 'wipe_left', 'wipe_right')}}
+            for cell in local.cells]
+
+
+def write_horizontal_pivots(cells, measured):
+    """Project canonical cell spans and the font's vertical center in scene coordinates."""
+    for cell, offset, width, run in zip(
+            cells, measured.offsets, measured.widths, measured.slot_metrics, strict=True):
+        left = cell['origin_x'] - offset
+        cell.update(layout_left=left, layout_right=left + width,
+                    pivot_y=cell['baseline_y'] + (float(run['descent']) - float(run['ascent'])) / 2)
+
+
+def collision_bounds(local, position):
+    if local.ink is None:
+        return None
+    left, top, right, bottom = local.ink
+    # The shared collision policy consumes a conservative integer main-ink box,
+    # excluding strokes, ruby, decoration and animation trajectories.
+    return (math.floor(left + position.offset_x), math.floor(top + position.baseline_y),
+            math.ceil(right + position.offset_x), math.ceil(bottom + position.baseline_y))

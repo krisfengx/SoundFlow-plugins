@@ -1,0 +1,34 @@
+#include "commands/skia/command_router.h"
+#include "protocol/json_protocol.h"
+#include "scene/skia_ir_contract.h"
+#include <QtCore/QCoreApplication>
+#include <QtCore/QJsonArray>
+#include <iostream>
+#include <string>
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    using namespace krok::subtitle::native;
+    auto ready = protocol::response(true, "ready");
+    ready.insert("backend", "skia");
+    ready.insert("schema", 3);
+    ready.insert("selection_version", 1);
+    ready.insert("skia_protocol", scene::kSkiaProtocolVersion);
+    QJsonArray targets{"raster"};
+#ifdef KROK_SKIA_SIDECAR_GPU
+    targets.append("gpu");
+#endif
+    ready.insert("execution_targets", targets);
+    ready.insert("pixel_formats", QJsonArray{"rgba8888", "bgra8888_premultiplied"});
+    ready.insert("fingerprint", KROK_SKIA_FINGERPRINT);
+    protocol::writeJson(ready);
+    commands::SkiaCommandRouter router;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        QJsonObject error;
+        const auto request = protocol::parseRequestLine(QString::fromUtf8(line), &error);
+        if (!request) protocol::writeJson(error);
+        else if (!router.dispatch(*request)) break;
+    }
+    router.close();
+}

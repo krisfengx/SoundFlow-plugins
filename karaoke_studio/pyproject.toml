@@ -1,0 +1,61 @@
+[project]
+name = "pymss-plugin-karaoke-studio"
+version = "0.1.0"
+description = "Full Karaoke Studio workbench (all 6 workflows) as source, with an in-plugin source build for the Skia subtitle renderer"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[tool.pymss.plugin]
+id = "pymss.karaoke_studio"
+api_version = 2
+requires_pymss = ">=2.2"
+
+[[tool.pymss.plugin.operations]]
+id = "pymss.karaoke_studio.tool"
+title = "Karaoke Studio"
+
+[tool.pymss.studio]
+sdk_version = 1
+required_capabilities = [
+    "app.info",
+    "files.pickFile",
+    "files.pickDirectory",
+    "operations.cancel",
+    "operations.start",
+    "settings.read",
+    "settings.write",
+]
+category = "edit"
+tags = ["karaoke", "studio", "subtitle", "render", "video"]
+
+[tool.pymss.studio.locales.en]
+title = "Karaoke Studio"
+description = "Launch the complete Karaoke Studio workbench from source (all 6 workflows) and build the Skia renderer from source in one click."
+tags = ["karaoke", "studio", "subtitle", "render", "video"]
+
+[tool.pymss.studio.locales.en.operations]
+"pymss.karaoke_studio.tool" = "Karaoke Studio"
+
+[tool.pymss.studio.locales."zh-CN"]
+title = "Karaoke Studio"
+description = "以源码方式运行完整 Karaoke Studio 工作台（全部 6 个工作流），并支持一键从源码构建 Skia 字幕渲染器，跨平台、不依赖预编译二进制。"
+tags = ["卡拉OK", "工作台", "字幕", "渲染", "视频"]
+
+[tool.pymss.studio.locales."zh-CN".operations]
+"pymss.karaoke_studio.tool" = "Karaoke Studio"
+
+[[tool.pymss.studio.views]]
+id = "tool"
+title = "Karaoke Studio"
+entry = "ui/dist/index.html"
+placements = ["tool"]
+operation = "pymss.karaoke_studio.tool"
+permissions = [
+    "app.info",
+    "files.pickFile",
+    "files.pickDirectory",
+    "operations.cancel",
+    "operations.start",
+    "settings.read",
+    "settings.write",
+]

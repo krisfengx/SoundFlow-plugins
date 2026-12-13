@@ -1,0 +1,36 @@
+# ─────────────────────────────────────────────────────────────
+# SoundFlow-plugins
+# 只提交「让插件能跑起来」所需的源码与随源码分发的运行时资源；
+# 环境产物、构建输出、上游压缩包一律不入库。
+# ─────────────────────────────────────────────────────────────
+
+# Python 运行环境与缓存
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 插件自身从不提交编译产物：渲染器在运行时构建到 ~/.pymss/... 下，
+# 或由用户在插件目录之外指定输出目录。
+karaoke_studio/bin/
+karaoke_studio/_internal/
+karaoke_studio/native/*/krok_skia_subtitle_renderer*
+
+# 上游源码压缩包：vendor/ 中已是解包后的完整源码，压缩包仅作本地留档
+Upstream_source_code/
+
+# 本机 AI 工作区数据（记忆/日志，含本地路径，不对外）
+.workbuddy-ai/
+
+# 编辑器 / 系统杂项
+.idea/
+.vscode/
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

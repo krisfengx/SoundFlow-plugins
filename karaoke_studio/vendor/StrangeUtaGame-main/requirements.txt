@@ -1,0 +1,38 @@
+# StrangeUtaGame - 锁定版本（与本地环境一致）
+# 更新方式: pip freeze → 筛选相关包 → 更新此文件
+
+# ── 核心依赖 ──
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.0
+PyQt6_sip==13.11.1
+PyQt6-Fluent-Widgets==1.11.2
+sounddevice==0.5.5
+soundfile==0.13.1
+pedalboard==0.9.22
+numpy==2.4.4
+pykakasi==2.3.0
+# 日语注音引擎见 requirements-winrt.txt（main 变体）或 requirements-variants.txt（noWinIME/mac）
+jaconv==0.5.0
+pyphen==0.17.2
+# 中文拼音注音
+jieba==0.42.1
+pypinyin==0.55.0
+requests==2.32.5
+urllib3==2.6.1
+charset-normalizer==3.4.4
+certifi==2025.11.12
+idna==3.11
+
+# ── 打包 ──
+pyinstaller==6.19.0
+pyinstaller-hooks-contrib==2026.4
+
+# ── 测试 ──
+pytest==9.0.3
+pytest-cov==7.1.0
+pytest-qt==4.5.0
+
+# ── 代码质量 ──
+black==26.3.1
+ruff==0.15.10
+mypy==1.20.1

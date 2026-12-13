@@ -1,0 +1,26 @@
+name: 同步 GitHub 正式版到 CNB
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已发布的 GitHub 正式版标签（例如 v4.5.2.2）
+        required: true
+        type: string
+      verify_only:
+        description: 只读验收已有正式版（需要写入 CNB 时立即停止）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/cnb-sync.yml
+    with:
+      tag: ${{ inputs.tag }}
+      verify_only: ${{ inputs.verify_only }}
+    secrets:
+      CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}

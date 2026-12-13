@@ -1,0 +1,81 @@
+Karaoke Helper / 卡拉OK工作台
+==============================
+
+本项目由以下两个独立项目合并而成：
+
+  1. karaoke-helper
+     原仓库：https://github.com/Myosotis11037/karaoke-helper
+     Copyright (C) Myosotis11037
+
+  2. StrangeUtaGame
+     原仓库：https://github.com/Xuan-cc/StrangeUtaGame
+     Copyright (C) Xuan-cc (Hoshiro)
+
+合并发生于 2026 年 6 月，作为 git history 中
+`chore/merge-krok-helper` 合并到 `main` 的 merge commit
+（PR #57）记录在案。StrangeUtaGame 全部源码在该次合并中
+重定位到 `krok_helper/lyrics_timing/` 子目录，git rename
+检测保留 100% 相似度，blame 与 follow-rename 不丢。
+
+本合并作品整体采用 GNU General Public License v3.0
+（见 LICENSE 文件）。两个原项目在合并前均为 GPL-3.0。
+
+子目录 `krok_helper/lyrics_timing/` 下保留了 StrangeUtaGame
+原仓库的 CHANGELOG、README、LICENSE 等历史文件作为归档；
+仓库整体的协议以根目录 LICENSE 为准。
+
+作者列表与各模块的责任归属见 AUTHORS.md。
+
+
+随包分发的第三方二进制
+======================
+
+Windows 发行包在 `_internal/tools/aria2/` 下附带 aria2c，
+用于视频下载模块的 B 站多连接下载（未随包分发时会自动
+退回 yt-dlp 内建的 HTTP 分块下载）。
+
+  aria2 1.37.0
+  上游：https://github.com/aria2/aria2
+  Copyright (C) Tatsuhiro Tsujikawa 及 aria2 贡献者
+  协议：GNU General Public License v2 或更高版本
+        （附带 OpenSSL 链接例外）
+
+aria2c 以官方 release 的未修改二进制形式分发，许可全文
+与作者列表随附在同一目录下的 `COPYING`、`LICENSE.OpenSSL`
+和 `AUTHORS`。对应源码可从上述上游仓库的
+`release-1.37.0` tag 获取。
+
+构建时由 `scripts/fetch_aria2.py` 从官方 release 拉取并按
+固定 SHA-256 校验，校验不通过则中断构建。
+
+macOS 发行包附带 Sparkle 2.9.6，用于更新包签名验证、安装与重新启动。
+上游：https://github.com/sparkle-project/Sparkle
+主体许可：MIT；完整版权声明及所含第三方组件许可随应用附在
+`Contents/Resources/Sparkle-LICENSE.txt`。框架从官方发布获取，并按
+固定 SHA-256 校验；未包含 Sparkle 的示例应用或签名私钥。
+
+源码内嵌的第三方库
+==================
+
+native/subtitle_renderer/thirdparty/clipper2/ 内嵌 Clipper2
+（多边形裁剪/偏置库），用于 GPU 字幕渲染的矢量导唱符描边预
+展开（2026-10：D2D 对「密集路径×宽描边」的描边展开是平方级
+CPU 爆炸，多边形圆角偏置是线性算法）。
+
+  Clipper2（github.com/AngusJohnson/Clipper2）
+  Copyright (c) 2012-2025 Angus Johnson
+  协议：Boost Software License 1.0（与 GPLv3 兼容）
+  许可全文随附于 thirdparty/clipper2/LICENSE。
+
+内嵌素材来源（粒子 sprite 轮廓）
+==============================
+
+krok_helper/subtitle_render/engine/render/effects/particles.py 的
+爱心粒子剪影（kind ``heart``）轮廓取自 Twemoji 心形表情
+（U+2764，twemoji 15.1.0 assets/svg/2764.svg），坐标经中心平移
+与等比缩放归一化的纯几何引用（2026-10）。
+
+  Twemoji（github.com/jdecked/twemoji，原 twitter/twemoji）
+  Copyright 2019 Twitter, Inc. 及其他贡献者
+  图形许可：CC-BY 4.0（https://creativecommons.org/licenses/by/4.0/）
+  代码许可：MIT

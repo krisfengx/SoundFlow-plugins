@@ -1,0 +1,37 @@
+{
+  "version": "1.7.6",
+  "content_hash": "3838559542cc93f4a863f42ae5586ac68b3bfb714d59030fe5933a180aaa440a",
+  "size": 139679692,
+  "requirements_hash": "5620b926163241250568e93d93990a70762fdfa89cf9e3d25e065179dfed7a50",
+  "req_lines": [
+    "PyQt6==6.11.0",
+    "PyQt6-Qt6==6.11.0",
+    "PyQt6_sip==13.11.1",
+    "PyQt6-Fluent-Widgets==1.11.2",
+    "sounddevice==0.5.5",
+    "soundfile==0.13.1",
+    "pedalboard==0.9.22",
+    "numpy==2.4.4",
+    "pykakasi==2.3.0",
+    "jaconv==0.5.0",
+    "pyphen==0.17.2",
+    "jieba==0.42.1",
+    "pypinyin==0.55.0",
+    "requests==2.32.5",
+    "urllib3==2.6.1",
+    "charset-normalizer==3.4.4",
+    "certifi==2025.11.12",
+    "idna==3.11"
+  ],
+  "dist_packages": {
+    "pyqt6-fluent-widgets": "1.11.2",
+    "pypinyin": "0.55.0",
+    "jieba": "0.42.1",
+    "soundfile": "0.13.1",
+    "sudachipy": "0.6.11",
+    "numpy": "2.4.4",
+    "pedalboard": "0.9.22",
+    "pykakasi": "2.3.0",
+    "sounddevice": "0.5.5"
+  }
+}

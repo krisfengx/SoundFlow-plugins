@@ -1,0 +1,568 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Pane {
+    id: root
+    padding: 0
+    background: Rectangle { color: "black" }
+    palette.window: "#202225"
+    palette.base: "#25272a"
+    palette.button: "#303337"
+    palette.buttonText: "#ffffff"
+    palette.text: "#ffffff"
+    palette.windowText: "#ffffff"
+    palette.highlight: "#6ca9eb"
+    palette.highlightedText: "#ffffff"
+    font: {
+        const uiFont = playerControls.uiFonts.interfaceFont
+        uiFont.pixelSize = 14
+        return uiFont
+    }
+    readonly property font timecodeFont: {
+        const uiFont = playerControls.uiFonts.fixedFont
+        uiFont.pointSize = 9.5
+        return uiFont
+    }
+    focus: true
+    property bool controlsVisible: true
+    property real canvasX: (width-canvasWidth)/2
+    property real canvasY: 42+(height-42-canvasHeight)/2
+    property real canvasWidth: Math.min(width, Math.max(height-42,1)*16/9)
+    property real canvasHeight: canvasWidth*9/16
+    property color canvasBorder: "transparent"
+    function showControls() { controlsVisible = true; idle.restart() }
+    function clockText(ms) {
+        let cs = Math.floor(ms / 10)
+        return Math.floor(cs / 6000).toString().padStart(2, "0") + ":"
+            + (Math.floor(cs / 100) % 60).toString().padStart(2, "0") + "." + (cs % 100).toString().padStart(2, "0")
+    }
+    component OverlayLabel: Label {
+        color: "white"
+        style: Text.Outline
+        styleColor: "#b4000000"
+        verticalAlignment: Text.AlignVCenter
+    }
+    component WindowButton: ToolButton {
+        id: windowButton
+        property url iconSource: ""
+        property int iconSize: 14
+        implicitWidth: 28
+        implicitHeight: 28
+        padding: 0
+        font.pointSize: 13
+        contentItem: Item {
+            Text {
+                anchors.fill: parent
+                visible: windowButton.iconSource.toString().length === 0
+                text: windowButton.text
+                font: windowButton.font
+                color: "white"
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            Image {
+                anchors.centerIn: parent
+                visible: windowButton.iconSource.toString().length > 0
+                width: windowButton.iconSize
+                height: windowButton.iconSize
+                source: windowButton.iconSource
+                sourceSize.width: windowButton.iconSize * 2
+                sourceSize.height: windowButton.iconSize * 2
+                smooth: true
+            }
+        }
+        background: Rectangle { radius: 4; color: parent.down ? "#48ffffff" : parent.hovered ? "#30ffffff" : "transparent" }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
+    component PlayerSlider: Slider {
+        id: slider
+        property real externalValue: 0
+        signal userChanged(real nextValue)
+        value: externalValue
+        onMoved: userChanged(value)
+        implicitHeight: 24
+        leftPadding: 7
+        rightPadding: 7
+        background: Rectangle {
+            x: 7; y: (slider.height-height)/2
+            width: Math.max(slider.width-14,1); height: 3.5; radius: height/2
+            color: "#69ffffff"
+            Rectangle { width: slider.visualPosition*parent.width; height: parent.height; radius: height/2; color: "#5AA9FF" }
+        }
+        handle: Rectangle {
+            x: 7+slider.visualPosition*Math.max(slider.width-14,1)-7.5
+            y: (slider.height-height)/2
+            width: 15; height: 15; radius: 7.5; color: "#50000000"
+            Rectangle { anchors.centerIn: parent; width: 13; height: 13; radius: 6.5; color: "white"; border.color: "#5AA9FF"; border.width: 2 }
+        }
+        // The original PlayerProgressSlider seeks immediately on press and drag.
+        MouseArea {
+            anchors.fill: parent
+            onPressed: function(mouse) { updateValue(mouse.x) }
+            onPositionChanged: function(mouse) { if (pressed) updateValue(mouse.x) }
+            onWheel: function(wheel) {
+                slider.userChanged(Math.max(slider.from,Math.min(slider.to,slider.externalValue+wheel.angleDelta.y/120*slider.stepSize*3)))
+                wheel.accepted = true
+                root.showControls()
+            }
+            function updateValue(x) {
+                slider.userChanged(Math.round(slider.from + Math.max(0,Math.min(1,(x-7)/Math.max(slider.width-14,1))) * (slider.to-slider.from)))
+            }
+        }
+    }
+    Keys.onSpacePressed: { playerControls.toggle(); showControls() }
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Z) { playerControls.seekRelative(-5000); event.accepted = true }
+        if (event.key === Qt.Key_X) { playerControls.seekRelative(5000); event.accepted = true }
+        if (event.key === Qt.Key_Escape) { playerControls.leaveFullscreen(); event.accepted = true }
+        showControls()
+    }
+
+    // Match DropPanel's frame below its opaque viewport, including the way
+    // the content covers the inside of the rounded border.
+    Rectangle {
+        visible: !playerControls.experimental
+        x: sceneLoader.x-1; y: sceneLoader.y-1
+        width: sceneLoader.width+2; height: sceneLoader.height+2
+        color: "transparent"; border.color: root.canvasBorder; border.width: 1; radius: 8
+    }
+    Loader {
+        id: sceneLoader
+        objectName: "sceneLoader"
+        x: playerControls.experimental ? (root.width-width)/2 : root.canvasX
+        y: playerControls.experimental ? 42+(root.height-42-height)/2 : root.canvasY
+        width: playerControls.experimental ? Math.min(root.width,Math.max(root.height-42,1)*(item ? item.outputWidth/item.outputHeight : 16/9)) : root.canvasWidth
+        height: playerControls.experimental ? width/(item ? item.outputWidth/item.outputHeight : 16/9) : root.canvasHeight
+        source: "skia_quick_canvas.qml"
+    }
+    DropArea {
+        anchors.fill: parent
+        onEntered: function(drag) {
+            drag.accepted = drag.hasUrls && playerControls.acceptsDrop(drag.urls[0])
+        }
+        onDropped: function(drop) {
+            if (drop.hasUrls && playerControls.acceptsDrop(drop.urls[0])) {
+                playerControls.drop(drop.urls[0]); drop.acceptProposedAction()
+            }
+        }
+    }
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        onPositionChanged: root.showControls()
+        onClicked: { if (playerControls.experimental) singleTap.restart(); else playerControls.toggle() }
+        onDoubleClicked: { singleTap.stop(); playerControls.fullscreen(); root.showControls() }
+    }
+    Timer { id: singleTap; interval: 220; onTriggered: playerControls.toggle() }
+    Timer {
+        id: idle
+        interval: 2600
+        onTriggered: {
+            if (topHover.hovered || bottomHover.hovered || timecodeMenu.visible) restart()
+            else root.controlsVisible = false
+        }
+    }
+
+    Rectangle {
+        id: top
+        objectName: "topControls"
+        width: parent.width
+        height: 42
+        color: "#060708"
+        HoverHandler { id: topHover }
+        MouseArea { anchors.fill: parent; onPressed: playerControls.startMove(); onDoubleClicked: playerControls.fullscreen() }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 8
+            spacing: 8
+            Label { text: playerControls.title; color: "#F8FAFC"; font.pointSize: 9.5; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+            WindowButton {
+                text: playerControls.backendText
+                visible: !playerControls.experimental
+                implicitWidth: playerControls.backendWidth
+                font.pointSize: 9
+                onClicked: playerControls.backendAction()
+                contentItem: Text { text: parent.text; font: parent.font; color: "#d2ffffff"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                background: Rectangle { color: parent.down ? "#1cffffff" : parent.hovered ? "#12ffffff" : "transparent"; radius: 4; border.color: "#24ffffff" }
+            }
+            Label { text: playerControls.captions.filter; color: "#dddddd"; visible: playerControls.experimental && root.width > 760 }
+            ComboBox {
+                id: filterCombo
+                objectName: "filterControl"
+                visible: playerControls.experimental
+                model: playerControls.filterModel
+                textRole: "display"
+                currentIndex: playerControls.filterIndex
+                implicitWidth: 112
+                onActivated: function(index) { playerControls.setFilter(index) }
+                popup: Popup {
+                    id: filterPopup
+                    property int categoryIndex: 0
+                    readonly property var category: playerControls.filterCategories[categoryIndex]
+                    // 切页只改变浏览位置，点击选项或按回车时再写入样式。
+                    function browse(index) {
+                        categoryIndex = index
+                        const row = filterCombo.currentIndex - category.first
+                        filterList.currentIndex = row >= 0 && row < category.count ? row : 0
+                        filterList.forceLayout()
+                        filterList.positionViewAtIndex(filterList.currentIndex, ListView.Contain)
+                        filterList.forceActiveFocus()
+                    }
+                    function choose(row) {
+                        if (row < 0 || row >= category.count) return
+                        filterCombo.activated(category.first + row)
+                        close()
+                    }
+                    y: filterCombo.height
+                    width: Math.min(root.width - 12, Math.max(filterCombo.width, 296))
+                    height: Math.min(categoryBar.height + 6 + filterList.contentHeight + topPadding + bottomPadding,
+                                     Math.max(0, root.height - top.height - 12))
+                    margins: 6
+                    padding: 4
+                    focus: true
+                    palette: root.palette
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    onOpened: browse(0)
+                    onClosed: categoryIndex = 0
+                    background: Rectangle {
+                        radius: 6
+                        color: root.palette.base
+                        border.color: "#40ffffff"
+                    }
+                    contentItem: Item {
+                        // 分类栏在滚动区外，列表滚到末尾后仍可直接切换。
+                        RowLayout {
+                            id: categoryBar
+                            objectName: "filterCategoryBar"
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            height: 30
+                            spacing: 4
+                            Repeater {
+                                model: playerControls.filterCategories
+                                delegate: Button {
+                                    id: categoryButton
+                                    objectName: "filterCategoryTab"
+                                    required property int index
+                                    required property var modelData
+                                    readonly property bool active: index === filterPopup.categoryIndex
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.fillHeight: true
+                                    padding: 0
+                                    text: modelData.label
+                                    Accessible.name: modelData.title
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: modelData.title
+                                    onClicked: filterPopup.browse(index)
+                                    contentItem: Label {
+                                        text: categoryButton.text
+                                        font.weight: categoryButton.active ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: categoryButton.active ? "#101a26" : "#ecf1f7"
+                                    }
+                                    background: Rectangle {
+                                        radius: 5
+                                        color: categoryButton.active ? root.palette.highlight
+                                             : categoryButton.hovered ? "#374759" : "#30353b"
+                                    }
+                                }
+                            }
+                        }
+                        ListView {
+                            id: filterList
+                            anchors.top: categoryBar.bottom
+                            anchors.topMargin: 6
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            clip: true
+                            model: filterPopup.categoryIndex === 0 ? filterCombo.model : filterPopup.category.count
+                            highlightMoveDuration: 0
+                            keyNavigationEnabled: true
+                            Keys.onPressed: function(event) {
+                                if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                    currentIndex = event.key === Qt.Key_Home ? 0 : count - 1
+                                    event.accepted = true
+                                }
+                            }
+                            Keys.onReturnPressed: filterPopup.choose(currentIndex)
+                            Keys.onEnterPressed: filterPopup.choose(currentIndex)
+                            Keys.onSpacePressed: filterPopup.choose(currentIndex)
+                            ScrollBar.vertical: ScrollBar { }
+                            delegate: ItemDelegate {
+                                id: filterOption
+                                objectName: "filterOption"
+                                required property int index
+                                readonly property int sourceIndex: filterPopup.category.first + index
+                                width: filterList.width
+                                height: 28
+                                leftPadding: 20
+                                text: playerControls.filterLabels[sourceIndex] || ""
+                                highlighted: filterList.currentIndex === index
+                                hoverEnabled: true
+                                onClicked: filterPopup.choose(index)
+                                contentItem: Text {
+                                    text: filterOption.text
+                                    font: filterOption.font
+                                    color: "#f5f7fa"
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 4
+                                    color: filterOption.hovered || filterOption.highlighted ? "#374759"
+                                         : filterOption.sourceIndex === filterCombo.currentIndex ? "#30353b" : "transparent"
+                                    // 短线跟随正在生效的滤镜，浏览别的选项时仍可辨认。
+                                    Rectangle {
+                                        visible: filterOption.sourceIndex === filterCombo.currentIndex
+                                        x: 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 3
+                                        height: 14
+                                        radius: 1.5
+                                        color: root.palette.highlight
+                                    }
+                                }
+                            }
+                            // 分类页仅有选项，整数模型不创建任何分组标题委托。
+                            section.property: "groupTitle"
+                            section.delegate: filterPopup.categoryIndex === 0 ? groupHeaderComponent : null
+                            Component {
+                                id: groupHeaderComponent
+                                Item {
+                                    id: groupHeader
+                                    required property string section
+                                    width: filterList.width
+                                    height: section.length > 0 ? 24 : 0
+                                    clip: true
+                                    Rectangle {
+                                        x: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 5
+                                        height: 5
+                                        radius: 2.5
+                                        color: root.palette.highlight
+                                    }
+                                    Label {
+                                        id: groupLabel
+                                        objectName: groupHeader.height > 0 ? "filterGroupHeading" : ""
+                                        x: 20
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: groupHeader.section
+                                        font: {
+                                            const headerFont = playerControls.uiFonts.interfaceFont
+                                            headerFont.pointSize = 8
+                                            headerFont.weight = Font.DemiBold
+                                            return headerFont
+                                        }
+                                        color: "#b3ffffff"
+                                    }
+                                    Rectangle {
+                                        anchors.left: groupLabel.right
+                                        anchors.leftMargin: 8
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        height: 1
+                                        color: "#30ffffff"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Label {
+                text: playerControls.captions.quality; color: "#a0ffffff"; font.pointSize: 9
+                Layout.preferredWidth: 48; horizontalAlignment: Text.AlignRight
+                visible: !playerControls.experimental && root.width >= 560
+            }
+            ComboBox {
+                id: qualityCombo
+                objectName: "qualityControl"
+                model: playerControls.captions.qualities
+                currentIndex: playerControls.quality
+                implicitWidth: 120
+                implicitHeight: 28
+                font.pointSize: 9
+                leftPadding: 6; rightPadding: 22
+                contentItem: Text { text: qualityCombo.displayText; font: qualityCombo.font; color: "#d2ffffff"; verticalAlignment: Text.AlignVCenter }
+                indicator: Item { }
+                ToolTip.visible: hovered
+                ToolTip.text: playerControls.qualityTooltip
+                background: Rectangle { radius: 4; color: qualityCombo.down ? "#1cffffff" : qualityCombo.hovered ? "#12ffffff" : "transparent"; border.color: "#24ffffff" }
+                onActivated: function(index) { playerControls.setQuality(index) }
+            }
+            WindowButton {
+                objectName: "minimizeButton"
+                iconSource: playerControls.minimizeIcon
+                Accessible.name: playerControls.captions.minimize
+                ToolTip.visible: hovered
+                ToolTip.text: playerControls.captions.minimize
+                onClicked: playerControls.minimize()
+            }
+            WindowButton {
+                objectName: "fullscreenButton"
+                iconSource: playerControls.maximizeIcon
+                Accessible.name: playerControls.expanded ? playerControls.captions.restore : playerControls.captions.maximize
+                ToolTip.visible: hovered
+                ToolTip.text: playerControls.expanded ? playerControls.captions.restore : playerControls.captions.maximize
+                onClicked: playerControls.fullscreen()
+            }
+            WindowButton {
+                objectName: "closeButton"
+                iconSource: playerControls.closeIcon
+                Accessible.name: playerControls.captions.close
+                ToolTip.visible: hovered
+                ToolTip.text: playerControls.captions.close
+                onClicked: playerControls.close()
+            }
+        }
+    }
+
+    Rectangle {
+        id: bottom
+        objectName: "bottomControls"
+        width: parent.width
+        height: 58
+        anchors.bottom: parent.bottom
+        visible: root.controlsVisible
+        color: "transparent"
+        HoverHandler { id: bottomHover }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12; anchors.rightMargin: 12
+            anchors.topMargin: 6; anchors.bottomMargin: 6
+            spacing: 10
+            ToolButton {
+                objectName: "playButton"
+                text: playerControls.playing ? playerControls.captions.pause : playerControls.captions.play
+                implicitWidth: 36; implicitHeight: 36
+                ToolTip.text: playerControls.captions.playHint
+                ToolTip.visible: hovered
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                contentItem: Item { Image { anchors.centerIn: parent; width: 24; height: 24; source: playerControls.playIcon } }
+                background: Rectangle { radius: 18; color: parent.down ? "#42ffffff" : parent.hovered ? "#2affffff" : "transparent" }
+                onClicked: { playerControls.toggle(); root.forceActiveFocus(); root.showControls() }
+            }
+            PlayerSlider {
+                objectName: "seekControl"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                from: 0; to: playerControls.duration; externalValue: playerControls.position
+                stepSize: 50
+                onUserChanged: function(value) { playerControls.seek(Math.round(value)); root.showControls() }
+            }
+            OverlayLabel {
+                id: timecodeLabel
+                objectName: "timecode"
+                // 单击复制当前时间，右键选格式；复制后短暂显示「已复制」。
+                property bool copied: false
+                function copyTime(format, ms) {
+                    playerControls.copyTime(format, ms)
+                    copied = true
+                    copiedFlash.restart()
+                }
+                text: copied ? playerControls.captions.copied : root.clockText(playerControls.position)
+                font: root.timecodeFont
+                Layout.preferredWidth: Math.max(80, implicitWidth)
+                horizontalAlignment: Text.AlignRight
+                rightPadding: 1
+                ToolTip.text: playerControls.captions.copyHint
+                ToolTip.visible: timecodeArea.containsMouse && !timecodeMenu.visible
+                Timer { id: copiedFlash; interval: 800; onTriggered: timecodeLabel.copied = false }
+                MouseArea {
+                    id: timecodeArea
+                    objectName: "timecodeCopyArea"
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton) {
+                            timecodeMenu.choices = playerControls.timeCopyChoices(playerControls.position)
+                            timecodeMenu.popup(timecodeArea, mouse.x, mouse.y)
+                        } else {
+                            timecodeLabel.copyTime("display", playerControls.position)
+                        }
+                        root.showControls()
+                    }
+                }
+                Menu {
+                    id: timecodeMenu
+                    objectName: "timecodeMenu"
+                    property var choices: []
+                    Instantiator {
+                        model: timecodeMenu.choices
+                        delegate: MenuItem {
+                            required property var modelData
+                            objectName: "timecodeCopy_" + modelData.format
+                            text: modelData.text
+                            onTriggered: timecodeLabel.copyTime(modelData.format, modelData.ms)
+                        }
+                        onObjectAdded: function(index, object) { timecodeMenu.insertItem(index, object) }
+                        onObjectRemoved: function(index, object) { timecodeMenu.removeItem(object) }
+                    }
+                }
+            }
+            OverlayLabel {
+                objectName: "fpsLabel"
+                text: playerControls.fpsText; font: root.timecodeFont
+                Layout.preferredWidth: 58; horizontalAlignment: Text.AlignRight
+            }
+            OverlayLabel {
+                objectName: "volumeLabel"
+                text: playerControls.captions.volume; font.pointSize: 9.5
+                Layout.preferredWidth: Math.max(28, implicitWidth); horizontalAlignment: Text.AlignHCenter
+            }
+            PlayerSlider {
+                objectName: "volumeControl"
+                Layout.preferredWidth: 64
+                from: 0; to: 100; externalValue: playerControls.volume
+                stepSize: 1
+                ToolTip.visible: hovered
+                ToolTip.text: playerControls.captions.volumeHint.arg(playerControls.volume)
+                onUserChanged: function(value) { playerControls.setVolume(Math.round(value)); root.showControls() }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.right: parent.right
+        anchors.top: top.bottom
+        anchors.margins: 10
+        width: statusLabel.implicitWidth + 20
+        height: 30
+        color: "#d20e1016"
+        radius: height/2
+        visible: playerControls.loading || playerControls.status !== "Skia GPU"
+        Text { id: statusLabel; anchors.centerIn: parent; color: "white"; text: playerControls.status }
+    }
+
+    Repeater {
+        model: [1, 2, 4, 8, 3, 6, 9, 12]
+        delegate: MouseArea {
+            enabled: !playerControls.expanded
+            required property int modelData
+            readonly property bool leftEdge: (modelData & 1) !== 0
+            readonly property bool topEdge: (modelData & 2) !== 0
+            readonly property bool rightEdge: (modelData & 4) !== 0
+            readonly property bool bottomEdge: (modelData & 8) !== 0
+            readonly property bool corner: (leftEdge || rightEdge) && (topEdge || bottomEdge)
+            x: rightEdge ? root.width-width : leftEdge ? 0 : 14
+            y: bottomEdge ? root.height-height : topEdge ? 0 : 14
+            width: (leftEdge || rightEdge) ? (corner ? 14 : 6) : root.width-28
+            height: (topEdge || bottomEdge) ? (corner ? 14 : 6) : root.height-28
+            cursorShape: corner ? (leftEdge === topEdge ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor)
+                                : (leftEdge || rightEdge ? Qt.SizeHorCursor : Qt.SizeVerCursor)
+            onPressed: playerControls.beginResize(modelData)
+            onPositionChanged: if (pressed) playerControls.resizeToCursor()
+            onReleased: playerControls.endResize()
+        }
+    }
+}

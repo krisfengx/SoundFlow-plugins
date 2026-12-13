@@ -1,0 +1,137 @@
+"""Background-source domain model and image-sequence path semantics."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from pathlib import Path
+import re
+from typing import Literal, Optional
+
+from krok_helper.subtitle_render.domain.frame_rate import frame_rate
+
+# 图片序列「源帧率」预设档位：主流整数/NTSC 系 + 慢速档（0.5 = 每张 2 秒）。
+IMAGE_SEQUENCE_FPS_PRESETS: tuple[int | float, ...] = (
+    0.25,
+    0.5,
+    1,
+    2,
+    3,
+    5,
+    8,
+    10,
+    12,
+    15,
+    23.976,
+    24,
+    25,
+    29.97,
+    30,
+    50,
+    59.94,
+    60,
+    120,
+)
+
+
+@dataclass
+class BackgroundSource:
+    """Video, image, image-sequence, or solid subtitle background.
+
+    Image-sequence ``path`` values may point at the first frame or an ffmpeg
+    number pattern; ``source_fps`` controls frame selection. ``image_fit``
+    applies only to image sources: ``cover`` preserves legacy crop-to-fill
+    behavior while ``contain`` letterboxes. Video backgrounds always use the
+    product's fixed contain semantics in preview and export.
+    """
+
+    kind: Literal["video", "image", "image_sequence", "solid"] = "solid"
+    path: Optional[str] = None
+    color: str = "#000000"
+    source_fps: Optional[int | float] = None
+    sequence_start_number: int = 0
+    video_offset_ms: int = 0
+    image_fit: Literal["cover", "contain"] = "cover"
+
+
+def normalize_sequence_fps(value: object, fallback: int | float = 60) -> int | float:
+    """Coerce an image-sequence source fps to a positive finite ``int | float``.
+
+    整数值返回 ``int``（旧工程的 24 序列化回仍是 24）；解析失败、非有限或
+    不大于零时返回 ``fallback``。小数与 NTSC 系原样保留（0.5、23.976）。
+    """
+    try:
+        fps = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    if not isfinite(fps) or fps <= 0:
+        return fallback
+    return int(fps) if fps.is_integer() else fps
+
+
+def background_sequence_frame_index(source: BackgroundSource, t_ms: int) -> int:
+    """Zero-based sequence frame index at ``t_ms``（不含起始编号）。
+
+    用有理帧率做整数运算，浮点小数（0.5）与 1/30 这类经 ``float`` 存储的
+    分数值都不会在切换边界上漂移。
+    """
+    rate = frame_rate(normalize_sequence_fps(source.source_fps, 60))
+    return max(int(t_ms), 0) * rate.numerator // (1000 * rate.denominator)
+
+
+def background_sequence_frame_path(
+    source: BackgroundSource,
+    t_ms: int,
+) -> Optional[Path]:
+    """Resolve the current image-sequence frame from an ffmpeg number pattern."""
+    if source.kind != "image_sequence" or not source.path:
+        return None
+    index = background_sequence_frame_index(source, t_ms) + max(
+        int(source.sequence_start_number), 0
+    )
+    raw = str(source.path)
+    match = re.search(r"%0?(\d*)d", raw)
+    if match:
+        width = int(match.group(1) or 0)
+        number = f"{index:0{width}d}" if width else str(index)
+        return Path(raw[: match.start()] + number + raw[match.end() :])
+    return Path(raw)
+
+
+def count_image_sequence_frames(
+    pattern: Path | str, start_number: int = 0, limit: int = 100_000
+) -> int:
+    """数出图片序列的实际帧数（``%0Nd`` 模式自起始编号起连续探到断号）。"""
+
+    path = Path(pattern)
+    match = re.search(r"%0?(\d*)d", path.name)
+    if match is None:
+        return 0
+    width = int(match.group(1) or 0)
+    prefix = path.name[: match.start()]
+    suffix = path.name[match.end() :]
+    count = 0
+    index = max(int(start_number), 0)
+    while count < max(int(limit), 1):
+        stem = f"{index:0{width}d}" if width else str(index)
+        if not (path.parent / f"{prefix}{stem}{suffix}").exists():
+            break
+        count += 1
+        index += 1
+    return count
+
+
+def infer_image_sequence_pattern(path: Path) -> tuple[Path, int]:
+    """Convert ``frame_0001.png`` to an ffmpeg pattern and start number."""
+    match = re.search(r"(\d+)$", path.stem)
+    if not match:
+        return path, 0
+    start = int(match.group(1))
+    pattern = path.with_name(
+        path.stem[: match.start()] + f"%0{len(match.group(1))}d" + path.suffix
+    )
+    return pattern, start
+
+
+# Historical public alias retained by ``models`` and external callers.
+Background = BackgroundSource

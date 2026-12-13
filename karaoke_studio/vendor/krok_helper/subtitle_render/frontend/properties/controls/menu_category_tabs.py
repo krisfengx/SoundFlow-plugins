@@ -1,0 +1,141 @@
+"""动画和滤镜下拉菜单共用的固定分类按钮栏。"""
+from __future__ import annotations
+
+from typing import Any, Optional, Sequence
+
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal as Signal
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtWidgets import QHBoxLayout, QListWidget, QSizePolicy, QToolButton, QWidget
+
+from krok_helper.qt_ui_font import windows_ui_font
+from krok_helper.subtitle_render.frontend.widgets.theme import palette
+
+
+from ..text import bind
+
+
+class _CategoryTabButton(QToolButton):
+    """随应用主题绘制分类按钮，保留出入场动画的圆角和选中态。"""
+
+    def __init__(self, key: str, label: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._key = key
+        bind(self.setText, label)
+        bind(self.setToolTip, label)
+        bind(self.setAccessibleName, label)
+        self.setCheckable(True)
+        self.setAutoExclusive(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(25)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    @property
+    def category_key(self) -> str:
+        return self._key
+
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(event)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(44, 24)
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        p = palette()
+        dark = bool(getattr(p, "is_dark", False))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        if self.isChecked():
+            bg = QColor(p.accent_primary)
+            border = QColor(p.accent_primary)
+            fg = QColor("#FFFFFF")
+        elif self.underMouse():
+            bg = QColor(p.secondary_button_hover_bg)
+            border = QColor(p.secondary_button_hover_border)
+            fg = QColor(p.text_primary)
+        else:
+            bg = QColor(p.progress_bg if not dark else p.secondary_button_bg)
+            border = QColor(p.card_border)
+            fg = QColor(p.text_secondary)
+
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 6.0, 6.0)
+
+        font = self.font()
+        font.setPointSizeF(8.2)
+        if self.isChecked():
+            font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(windows_ui_font(font, device=self))
+        painter.setPen(fg)
+        text = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width() - 6)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.end()
+
+
+class MenuCategoryTabs(QWidget):
+    """固定在菜单列表上方，滚动列表时仍可切换分类。"""
+
+    categoryChanged = Signal(str)
+    MIN_MENU_WIDTH = 276
+
+    def __init__(
+        self,
+        tabs: Sequence[tuple[str, str, str]],
+        view: QListWidget,
+    ) -> None:
+        super().__init__(view)
+        self._buttons: dict[str, _CategoryTabButton] = {}
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 5)
+        layout.setSpacing(5)
+
+        for key, label, title in (("all", "全部", "全部"), *tabs):
+            btn = _CategoryTabButton(key, label, self)
+            bind(btn.setAccessibleName, title)
+            bind(btn.setToolTip, title)
+            btn.clicked.connect(lambda _checked=False, k=key: self.categoryChanged.emit(k))
+            layout.addWidget(btn, 1)
+            self._buttons[key] = btn
+
+        self._buttons["all"].setChecked(True)
+        self.setFixedHeight(31)
+        # 在滚动视口上方预留空间，按钮本身属于列表外框。
+        view.setViewportMargins(0, 6 + self.height() + 6, 0, 6)
+        view.installEventFilter(self)
+        self._fit_to_view(view)
+        self.show()
+
+    def _fit_to_view(self, view: QWidget) -> None:
+        """保持左右边距，使五个按钮均分菜单的可用宽度。"""
+        self.setGeometry(10, 6, max(120, view.width() - 20), self.height())
+        self.raise_()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Resize and watched is self.parentWidget():
+            self._fit_to_view(watched)
+        return super().eventFilter(watched, event)
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        # 表头分隔线始终绘制在按钮下沿。
+        p = palette()
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor(p.card_border), 1.0))
+        y = float(self.height()) - 0.5
+        painter.drawLine(QPointF(0.0, y), QPointF(float(self.width()), y))
+        painter.end()
+
+    def set_category(self, key: str) -> None:
+        btn = self._buttons.get(key)
+        if btn is not None:
+            btn.setChecked(True)
+
+    def buttons(self) -> dict[str, _CategoryTabButton]:
+        return dict(self._buttons)

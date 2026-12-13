@@ -1,0 +1,21 @@
+pytest
+pytest-mock
+pytest-timeout
+pytest-xdist
+psutil
+jieba==0.42.1
+pypinyin==0.55.0
+yt-dlp[default]
+# Local QR code rendering for Bilibili login.
+segno==1.6.6
+fonttools
+pillow
+hdiffpatch==2.6.0
+# Reference Ed25519 for the Sparkle/v2 signing tests (also needed by macOS build scripts).
+cryptography
+
+# Match the production Qt and WebEngine runtime.
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.0
+PyQt6-WebEngine==6.11.0
+PyQt6-WebEngine-Qt6==6.11.0
