@@ -196,6 +196,24 @@ def platform_key() -> str:
     return "linux"
 
 
+# Keep in sync with scripts/extract_skia_bundle.py (a test asserts they agree).
+PREVIEW_LIBRARIES = {
+    "windows": "subtitle_skia_preview.dll",
+    "macos": "libsubtitle_skia_preview.dylib",
+    "linux": "libsubtitle_skia_preview.so",
+}
+
+
+def preview_library() -> str:
+    """QML plugin library file name on this host."""
+    return PREVIEW_LIBRARIES[platform_key()]
+
+
+def release_asset() -> str:
+    """Official release archive for this host (used by the Release extractor)."""
+    return f"KaraokeStudio-{platform_key()}.zip"
+
+
 def arch_key() -> str:
     machine = platform.machine().lower()
     return "arm64" if machine in {"arm64", "aarch64"} else "x64"

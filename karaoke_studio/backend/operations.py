@@ -206,7 +206,14 @@ def _sdk_report(paths: dict[str, str]) -> dict[str, Any]:
     qt_root = Path(paths["qtSdkRoot"])
     return {
         "platform": bridge.platform_key(), "arch": bridge.arch_key(),
+        # gpuApi is the artifact/build key, not a probe of this machine's GPU.
         "gpuApi": bridge.gpu_api_default(),
+        "gpuRuntime": _has_vulkan(),
+        # What the Release extractor will actually fetch on this host, so the UI
+        # can show that the platform is detected rather than chosen.
+        "releaseAsset": bridge.release_asset(),
+        "previewLibrary": bridge.preview_library(),
+        "sidecarName": bridge.sidecar_name(),
         "qtRoot": str(qt_root),
         "qtReady": (qt_root / "lib" / "cmake" / "Qt6" / "Qt6ConfigVersionImpl.cmake").is_file(),
         "llvmRoot": paths["llvmRoot"],
@@ -650,9 +657,16 @@ def _promote_bundle(staging: Path, destination: Path) -> dict[str, Any]:
 
 
 def _has_vulkan() -> bool:
-    """Best-effort Vulkan availability check; fall back to CPU raster."""
+    """Best-effort GPU runtime check; the sidecar falls back to CPU raster anyway.
+
+    This is only a hint for the UI and for choosing ``--cpu-only`` at build time.
+    A ``True`` here does not promise a *hardware* adapter: the sidecar decides at
+    run time and reports the adapter it actually got.
+    """
+    if sys.platform == "darwin":
+        return True  # Metal is available on every supported macOS version
     if os.name == "nt":
-        return Path(os.environ.get("SystemRoot", "C:/Windows")) .joinpath("System32", "vulkan-1.dll").is_file()
+        return Path(os.environ.get("SystemRoot", "C:/Windows")).joinpath("System32", "vulkan-1.dll").is_file()
     return bool(shutil.which("vulkaninfo"))
 
 
@@ -704,11 +718,42 @@ def workbench_status(pid: int) -> dict[str, Any]:
     }
 
 
+RENDER_BACKENDS = ("auto", "gpu", "cpu")
+_RENDER_ENV_KEYS = (
+    "KROK_SUBTITLE_SKIA_TARGET",
+    "KROK_SUBTITLE_SKIA_FALLBACK",
+    "KROK_SUBTITLE_SKIA_REQUIRE_HARDWARE",
+)
+
+
+def apply_render_backend(env: dict[str, str], backend: str | None) -> str:
+    """Translate the UI choice into the renderer's own selection env vars.
+
+    ``auto`` leaves everything to upstream, whose defaults already are
+    "GPU first, fall back to CPU raster".  ``gpu`` pins the GPU with no
+    fallback (a failure is then visible instead of silently slow); ``cpu``
+    forces Skia Raster.
+    """
+    choice = (backend or "auto").strip().lower()
+    if choice not in RENDER_BACKENDS:
+        raise ValueError(f"Unknown render backend: {backend}")
+    for key in _RENDER_ENV_KEYS:
+        env.pop(key, None)
+    if choice == "gpu":
+        env["KROK_SUBTITLE_SKIA_TARGET"] = "gpu"
+        env["KROK_SUBTITLE_SKIA_FALLBACK"] = "none"
+        env["KROK_SUBTITLE_SKIA_REQUIRE_HARDWARE"] = "1"
+    elif choice == "cpu":
+        env["KROK_SUBTITLE_SKIA_TARGET"] = "raster"
+    return choice
+
+
 def launch_workbench(
     python_path: str,
     *,
     project_path: str | None = None,
     workflow: str | None = None,
+    render_backend: str | None = None,
     paths: dict[str, Any] | None = None,
 ) -> int:
     interpreter = Path(python_path).expanduser()
@@ -728,6 +773,7 @@ def launch_workbench(
     env = os.environ.copy()
     for variable in bridge.SIDECAR_ENV_VARS:
         env.pop(variable, None)
+    apply_render_backend(env, render_backend)
     # Pass custom directories to the child launcher so it can find the built
     # sidecar even when it lives outside the plugin's default locations.
     env["PYMSS_KS_CACHE_DIR"] = resolved["cacheDir"]
@@ -811,8 +857,11 @@ def run_operation(payload: dict[str, Any], *, emit: Callable[..., None] | None =
             raise ValueError("Select the Python interpreter that has PyQt6 installed")
         project = str(payload.get("projectPath") or "").strip()
         workflow = str(payload.get("workflow") or "video_download").strip()
-        pid = launch_workbench(interpreter, project_path=project or None, workflow=workflow, paths=paths)
+        backend = str(payload.get("renderBackend") or "auto").strip()
+        pid = launch_workbench(interpreter, project_path=project or None, workflow=workflow,
+                               render_backend=backend, paths=paths)
         return {"operation": "karaoke_studio", "launched": True, "qtPid": pid,
+                "renderBackend": (backend or "auto").lower(),
                 "outputPaths": [], "message": "已启动完整 Karaoke Studio 工作台"}
     raise ValueError(f"Unknown action: {action or '(empty)'}")
 

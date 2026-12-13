@@ -284,22 +284,89 @@ class PluginTests(unittest.TestCase):
         configure = src[src.index("def configure_skia"):]
         self.assertIn("_patch_compatibility(protocol)", configure)
 
+    def test_macos_bundle_layout_is_discovered(self):
+        """macOS keeps the module under Contents/Frameworks, not qml/ or _internal/."""
+        ex = _load_extract_module()
+        with tempfile.TemporaryDirectory(prefix="ks-mac-") as tmp:
+            app = Path(tmp) / "Lin-K Lyrics.app"
+            mod = app / "Contents" / "Frameworks" / "qml" / "Krok" / "SubtitleSkia"
+            mod.mkdir(parents=True)
+            (mod / "qmldir").write_text("module Krok.SubtitleSkia\n", encoding="utf-8")
+            (mod / "libsubtitle_skia_preview.dylib").write_bytes(b"fake")
+            self.assertEqual(ex.preview_library("darwin"), "libsubtitle_skia_preview.dylib")
+            self.assertEqual(ex.find_qml_module(app, "darwin"), mod)        # the .app itself
+            self.assertEqual(ex.find_qml_module(Path(tmp), "darwin"), mod)  # or its parent
+
+    def test_zip_symlink_entries_are_followed(self):
+        """A macOS bundle stores qmldir/qmltypes as symlinks into Contents/Resources."""
+        ex = _load_extract_module()
+        symlink = (0, 50, 50, 0, 0o120755 << 16)   # stored, symlink mode
+        regular = (8, 100, 200, 0, 0o100644 << 16)
+        self.assertTrue(ex._is_symlink(symlink))
+        self.assertFalse(ex._is_symlink(regular))
+        self.assertEqual(ex._entry_mode(regular), 0o100644)
+        code = "Lin-K Lyrics.app/Contents/Frameworks/qml/Krok/SubtitleSkia/qmldir"
+        data = "Lin-K Lyrics.app/Contents/Resources/qml/Krok/SubtitleSkia/qmldir"
+        index = {code: symlink, data: regular}
+        target = b"../../../../Resources/qml/Krok/SubtitleSkia/qmldir"
+        self.assertEqual(len(target), 50, "target length must match the real entry")
+        self.assertEqual(ex._resolve_symlink(index, code, target), data)
+
+    def test_render_backend_selection_maps_to_upstream_env(self):
+        """auto leaves upstream defaults; gpu pins it; cpu forces raster."""
+        env: dict[str, str] = {"KROK_SUBTITLE_SKIA_TARGET": "stale"}
+        self.assertEqual(operations.apply_render_backend(env, "auto"), "auto")
+        self.assertNotIn("KROK_SUBTITLE_SKIA_TARGET", env, "auto must clear overrides")
+
+        env = {}
+        operations.apply_render_backend(env, "gpu")
+        self.assertEqual(env["KROK_SUBTITLE_SKIA_TARGET"], "gpu")
+        self.assertEqual(env["KROK_SUBTITLE_SKIA_FALLBACK"], "none")
+        self.assertEqual(env["KROK_SUBTITLE_SKIA_REQUIRE_HARDWARE"], "1")
+
+        env = {}
+        operations.apply_render_backend(env, "cpu")
+        self.assertEqual(env["KROK_SUBTITLE_SKIA_TARGET"], "raster")
+        self.assertNotIn("KROK_SUBTITLE_SKIA_FALLBACK", env)
+
+        with self.assertRaises(ValueError):
+            operations.apply_render_backend({}, "quantum")
+
+    def test_gpu_report_separates_artifact_key_from_runtime(self):
+        """gpuApi is the build/artifact key; gpuRuntime is a machine hint."""
+        with tempfile.TemporaryDirectory(prefix="ks-gpu-") as tmp:
+            paths = operations.resolve_paths({"envDir": tmp})
+            sdk = operations._sdk_report(paths)
+        self.assertIn(sdk["gpuApi"], {"vulkan", "metal"})
+        self.assertIsInstance(sdk["gpuRuntime"], bool)
+        self.assertEqual(sdk["releaseAsset"], f"KaraokeStudio-{sdk['platform']}.zip")
+        self.assertEqual(sdk["previewLibrary"], bridge.preview_library())
+
+    def test_bridge_and_extractor_agree_on_platform_names(self):
+        """bridge (UI/report) and the standalone extractor must not drift."""
+        ex = _load_extract_module()
+        self.assertEqual(bridge.PREVIEW_LIBRARIES, ex.PREVIEW_LIBRARIES)
+        self.assertEqual(bridge.preview_library(), ex.preview_library())
+        self.assertEqual(bridge.release_asset(), ex._platform_asset())
+        self.assertEqual(bridge.sidecar_name(), ex.SIDECAR)
+        for key in ("windows", "macos", "linux"):
+            self.assertEqual(ex._platform_asset(key), f"KaraokeStudio-{key}.zip")
+
     def test_release_asset_and_qml_files_per_platform(self):
         """Windows/macOS/Linux each get their own asset and QML library name."""
         ex = _load_extract_module()
         cases = [
-            ("nt", "win32", "KaraokeStudio-windows.zip", "subtitle_skia_preview.dll", True),
-            ("posix", "darwin", "KaraokeStudio-macos.zip", "libsubtitle_skia_preview.dylib", False),
-            ("posix", "linux", "KaraokeStudio-linux.zip", "libsubtitle_skia_preview.so", False),
+            ("windows", "KaraokeStudio-windows.zip", "subtitle_skia_preview.dll", True),
+            ("macos", "KaraokeStudio-macos.zip", "libsubtitle_skia_preview.dylib", False),
+            ("linux", "KaraokeStudio-linux.zip", "libsubtitle_skia_preview.so", False),
         ]
-        for os_name, platform, asset, library, has_icu in cases:
-            with patch.object(ex.os, "name", os_name), patch.object(ex.sys, "platform", platform):
-                self.assertEqual(ex._platform_asset(), asset, platform)
-                self.assertEqual(ex.preview_library(), library, platform)
-                files = ex.qml_files()
-                self.assertIn("qmldir", files)
-                self.assertIn(library, files)
-                self.assertEqual("icudtl.dat" in files, has_icu, platform)
+        for key, asset, library, has_icu in cases:
+            self.assertEqual(ex._platform_asset(key), asset, key)
+            self.assertEqual(ex.preview_library(key), library, key)
+            files = ex.qml_files(key)
+            self.assertIn("qmldir", files)
+            self.assertIn(library, files)
+            self.assertEqual("icudtl.dat" in files, has_icu, key)
 
     def test_extract_bundle_requires_explicit_source(self):
         with self.assertRaises(ValueError):

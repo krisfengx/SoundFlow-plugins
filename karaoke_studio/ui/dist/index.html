@@ -59,6 +59,7 @@
   <h2><span class="step">②</span>Skia 字幕渲染器（加载现有 / 源码构建）</h2>
   <div class="row"><label for="sidecarExe">加载现有渲染器</label><input type="text" id="sidecarExe" placeholder="选现成的 krok_skia_subtitle_renderer 二进制文件，无需编译" spellcheck="false"><button id="pickSidecar" type="button">选择文件…</button><button id="loadSidecar" type="button">加载</button><span class="status" id="loadStatus">未加载</span></div>
   <div class="envinfo" id="loadInfo">已有现成渲染器二进制（Windows 为 krok_skia_subtitle_renderer.exe，Linux/macOS 为无扩展名的 krok_skia_subtitle_renderer）就直接选它加载，无需编译。插件不会自动扫描本机，请用「选择文件…」明确指定路径。</div>
+  <div class="envinfo" id="platformInfo">当前系统：检测中…（平台自动识别，无需选择）</div>
   <div class="row"><label for="installDir">本机安装目录</label><input type="text" id="installDir" placeholder="选择已安装 Karaoke Studio / Lin-K Lyrics 的目录（内含 krok_skia_subtitle_renderer）" spellcheck="false"><button id="pickInstallDir" type="button">选择…</button></div>
   <div class="row"><label for="bundleOut">提取到</label><input type="text" id="bundleOut" placeholder="留空 = 运行环境目录/skia-renderer" spellcheck="false"><button id="pickBundleOut" type="button">选择…</button></div>
   <div class="row"><label for="releaseTag">Release 版本</label><input type="text" id="releaseTag" placeholder="如 v5.0.1.1，留空则拉 GitHub 最新版本" spellcheck="false"></div>
@@ -92,6 +93,14 @@
       <option value="hires_mix">⑥ Hi-Res 混音</option>
     </select>
   </div>
+  <div class="row"><label for="renderBackend">渲染后端</label>
+    <select id="renderBackend">
+      <option value="auto" selected>自动（GPU 优先，失败回退 CPU）</option>
+      <option value="gpu">强制 GPU（不回退，失败即报错）</option>
+      <option value="cpu">强制 CPU Raster</option>
+    </select>
+  </div>
+  <div class="envinfo" id="backendInfo">自动模式不做任何限制，沿用上游默认：优先 GPU，失败自动回退 CPU Raster。多显卡时由渲染器自行打分挑选——独显 3 分 &gt; 集显 2 分 &gt; 其他 1 分，即优先用独显，无需手动指定适配器。</div>
   <div class="row"><label for="project">工程文件</label><input type="text" id="project" placeholder="可选：.yurika / .sug，留空打开空工程" spellcheck="false"><button id="pickProject" type="button">选择…</button></div>
   <div class="row"><button id="run" class="primary" type="button">打开完整工作台</button><span class="status" id="status">连接宿主中…</span></div>
   <p class="log" id="log"></p>
@@ -150,6 +159,7 @@
     $('qtPython').value = String(d[key('qtPython')] || '')
     $('project').value = String(d[key('project')] || '')
     $('workflow').value = String(d[key('workflow')] || 'video_download')
+    $('renderBackend').value = String(d[key('renderBackend')] || 'auto')
     $('cacheDir').value = String(d[key('cacheDir')] || '')
     $('qtSdkRoot').value = String(d[key('qtSdkRoot')] || '')
     $('llvmRoot').value = String(d[key('llvmRoot')] || '')
@@ -159,11 +169,8 @@
     $('installDir').value = String(d[key('installDir')] || '')
     $('releaseTag').value = String(d[key('releaseTag')] || '')
     status('status','就绪')
-    if (!$('envDir').value) {
-      try { var def = reportOf(await call({ action:'environmentInfo' })).environment || {}
-            if (def.envDir) $('envDir').value = def.envDir } catch (_) {}
-    }
-    if ($('envDir').value) checkEnv()
+    // Always probe once: it fills envDir, the platform line and the SDK summary.
+    await checkEnv()
   }
   function formatEnvLog(e) {
     var s = e.sdk || {}, mods = e.modules || {}
@@ -196,6 +203,12 @@
       status('envStatus', ok ? '✓ 环境就绪' : ('✗ ' + (e.message || '环境未就绪')), ok ? 'ok' : 'error')
       if (ok) { $('qtPython').value = e.python; await persist('qtPython', e.python) }
       var s = e.sdk || {}
+      $('platformInfo').textContent = '当前系统：' + (s.platform||'?') + ' / ' + (s.arch||'?')
+        + ' · 构建目标 ' + (s.gpuApi||'?') + '（产物键，非硬件检测）'
+        + ' · 本机 ' + (s.gpuApi === 'metal' ? 'Metal 可用' : (s.gpuRuntime ? 'Vulkan 运行时可用' : '未检测到 Vulkan → 自动用 CPU Raster'))
+        + ' → Release 将取 ' + (s.releaseAsset||'?')
+        + '，sidecar 为 ' + (s.sidecarName||'?')
+        + '，QML 模块为 ' + (s.previewLibrary||'?')
       if (!$('cacheDir').value && s.cacheDir) $('cacheDir').value = s.cacheDir
       if (!$('qtSdkRoot').value && s.qtRoot) $('qtSdkRoot').value = s.qtRoot
       if (!$('sidecarDir').value && s.sidecarDir) $('sidecarDir').value = s.sidecarDir
@@ -328,12 +341,13 @@
     if (!python) { status('status','请先建立环境或指定 Qt Python','error'); return }
     busyUi=true; $('run').disabled=true; status('status','正在启动工作台…'); log('log','')
     try {
-      var report = reportOf(await call({ action:'launchWorkbench', inputs:[], qtPython:python, projectPath:project, workflow:workflow }))
+      var backend = $('renderBackend').value || 'auto'
+      var report = reportOf(await call({ action:'launchWorkbench', inputs:[], qtPython:python, projectPath:project, workflow:workflow, renderBackend:backend }))
       var pid = report.qtPid || 0
       status('status','已启动（PID '+pid+'）','ok')
       log('log', (report.message || '完整工作台已在新窗口打开') + '\n提示：关闭工作台窗口后，此状态会自动变为「已关闭」。')
       watchWorkbench(pid)
-      await persist('qtPython',python); await persist('project',project); await persist('workflow',workflow)
+      await persist('qtPython',python); await persist('project',project); await persist('workflow',workflow); await persist('renderBackend',backend)
     } catch (err) { log('log', String(err.message||err)); status('status','启动失败','error') }
     finally { busyUi=false; $('run').disabled=false }
   }
