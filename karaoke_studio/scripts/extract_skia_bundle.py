@@ -28,14 +28,47 @@ from pathlib import Path
 SIDECAR = "krok_skia_subtitle_renderer.exe" if os.name == "nt" else "krok_skia_subtitle_renderer"
 QML_REL = Path("_internal") / "krok_helper" / "qml" / "Krok" / "SubtitleSkia"
 LEGACY_QML_REL = Path("qml") / "Krok" / "SubtitleSkia"
-QML_FILES = ("qmldir", "subtitle_skia_preview.dll", "subtitle_skia_preview.qmltypes", "icudtl.dat")
+# The QML plugin is a loadable MODULE library, so its file name is per-platform.
+PREVIEW_LIBRARIES = {
+    "windows": "subtitle_skia_preview.dll",
+    "macos": "libsubtitle_skia_preview.dylib",
+    "linux": "libsubtitle_skia_preview.so",
+}
+
+
+def platform_key() -> str:
+    """Host key used for asset and module-library names."""
+    if os.name == "nt":
+        return "windows"
+    return "macos" if sys.platform == "darwin" else "linux"
+
+
+def preview_library() -> str:
+    return PREVIEW_LIBRARIES[platform_key()]
+
+
+def qml_files() -> tuple[str, ...]:
+    """Files the Krok.SubtitleSkia module must ship on this platform.
+
+    ``icudtl.dat`` is Windows-only: the upstream CMake only copies it there, so
+    requiring it elsewhere would fail every non-Windows extraction.
+    """
+    files = ["qmldir", "subtitle_skia_preview.qmltypes", preview_library()]
+    if platform_key() == "windows":
+        files.append("icudtl.dat")
+    return tuple(files)
+
+
+def optional_qml_files() -> tuple[str, ...]:
+    """Module data carried along only when the release happens to ship it."""
+    return () if platform_key() == "windows" else ("icudtl.dat",)
 
 
 def find_qml_module(source: Path) -> Path | None:
     """Locate the QML preview module inside the directory the user pointed at."""
     for rel in (QML_REL, LEGACY_QML_REL):
         candidate = source / rel
-        if (candidate / "qmldir").is_file() and (candidate / (QML_FILES[1] if os.name == "nt" else "libsubtitle_skia_preview.so")).is_file():
+        if (candidate / "qmldir").is_file() and (candidate / preview_library()).is_file():
             return candidate
     # Search one level down in case the install dir is the parent.
     for child in source.iterdir() if source.is_dir() else ():
@@ -189,8 +222,7 @@ def extract_from_release(output: Path, tag: str | None = None, asset: str | None
     sidecar_key = next((k for k in index if k.endswith("/" + SIDECAR) or k == SIDECAR), None)
     if sidecar_key is None:
         raise RuntimeError(f"{SIDECAR} not found in {asset}")
-    qml_names = {"qmldir": None, "subtitle_skia_preview.dll": None,
-                 "subtitle_skia_preview.qmltypes": None, "icudtl.dat": None}
+    qml_names = {name: None for name in qml_files()}
     for key in index:
         for wanted in qml_names:
             if key.endswith("/" + wanted) or key == wanted:
@@ -200,6 +232,13 @@ def extract_from_release(output: Path, tag: str | None = None, asset: str | None
     missing = [name for name, key in qml_names.items() if key is None]
     if missing:
         raise RuntimeError(f"QML module files not found in release: {missing}")
+    # Carry optional data files along when the release ships them.
+    for name in optional_qml_files():
+        if name in qml_names:
+            continue
+        found = next((k for k in index if k.endswith("/" + name) or k == name), None)
+        if found is not None:
+            qml_names[name] = found
 
     output.mkdir(parents=True, exist_ok=True)
     (output / SIDECAR).write_bytes(_extract_entry(download_url, index[sidecar_key]))
@@ -210,7 +249,7 @@ def extract_from_release(output: Path, tag: str | None = None, asset: str | None
         print(f"  + {name}", flush=True)
     total = sum(p.stat().st_size for p in output.rglob("*") if p.is_file())
     print(f"EXE:  {output / SIDECAR}")
-    print(f"QML:  {target_qml} (4 files)")
+    print(f"QML:  {target_qml} ({len(qml_names)} files)")
     print(f"BUNDLE_SIZE: {total / 1024**2:.1f} MB")
     print(f"READY: 在插件页「加载现有渲染器」选择 {output / SIDECAR}")
     return 0

@@ -31,6 +31,18 @@ def _kit_stub() -> dict[str, types.ModuleType]:
     return {"pymss": pymss, "pymss.plugins": plugins, "pymss.plugins.kit": kit}
 
 
+def _load_extract_module():
+    """Import scripts/extract_skia_bundle.py as a standalone module."""
+    import importlib.util
+
+    path = PLUGIN_ROOT / "scripts" / "extract_skia_bundle.py"
+    spec = importlib.util.spec_from_file_location("ks_extract_bundle", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 class PluginTests(unittest.TestCase):
     def test_setup_registers_operation(self):
         plugin = types.SimpleNamespace(operations=[])
@@ -271,6 +283,23 @@ class PluginTests(unittest.TestCase):
         self.assertNotIn("protocol not in", src)
         configure = src[src.index("def configure_skia"):]
         self.assertIn("_patch_compatibility(protocol)", configure)
+
+    def test_release_asset_and_qml_files_per_platform(self):
+        """Windows/macOS/Linux each get their own asset and QML library name."""
+        ex = _load_extract_module()
+        cases = [
+            ("nt", "win32", "KaraokeStudio-windows.zip", "subtitle_skia_preview.dll", True),
+            ("posix", "darwin", "KaraokeStudio-macos.zip", "libsubtitle_skia_preview.dylib", False),
+            ("posix", "linux", "KaraokeStudio-linux.zip", "libsubtitle_skia_preview.so", False),
+        ]
+        for os_name, platform, asset, library, has_icu in cases:
+            with patch.object(ex.os, "name", os_name), patch.object(ex.sys, "platform", platform):
+                self.assertEqual(ex._platform_asset(), asset, platform)
+                self.assertEqual(ex.preview_library(), library, platform)
+                files = ex.qml_files()
+                self.assertIn("qmldir", files)
+                self.assertIn(library, files)
+                self.assertEqual("icudtl.dat" in files, has_icu, platform)
 
     def test_extract_bundle_requires_explicit_source(self):
         with self.assertRaises(ValueError):
