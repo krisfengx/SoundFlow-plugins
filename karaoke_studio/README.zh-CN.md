@@ -61,6 +61,8 @@ pip 源顺序：官方 PyPI → 清华 → 阿里 → 中科大。
 
 提取是**移动**而非复制：脚本先写进临时目录，再把 exe 移到「提取到」目录根、QML 移到该目录的 `qml/Krok/SubtitleSkia/`，最后删掉临时目录。所以磁盘上只留一份，也不会残留 `_internal/` 树；提取完成即已就位，不需要再点一次「加载」。「提取到」留空就落到渲染器输出目录（默认 `<运行环境>/skia-renderer`）。命令行单独用 `extract_skia_bundle.py --output <dir>` 时仍按原样生成可移动包。
 
+**平台自动识别，无需手选**：按当前系统取 `KaraokeStudio-windows.zip` / `KaraokeStudio-macos.zip` / `KaraokeStudio-linux.zip`；QML 插件的库名随之切换（`subtitle_skia_preview.dll` / `libsubtitle_skia_preview.dylib` / `libsubtitle_skia_preview.so`），`icudtl.dat` 仅 Windows 必需（其他平台有则一并带上）。sidecar 自身不打包 Qt：Windows 走 `PATH`，macOS 走 `DYLD_FRAMEWORK_PATH`，Linux 走 `LD_LIBRARY_PATH`，都由运行环境里的 PyQt6 提供。
+
 ## 说明
 
 从源码构建较重是设计使然：首次会下载 Skia 与 Qt SDK，可能耗时数十分钟；这正是摆脱预编译二进制、跨平台自给自足的代价。所有下载由上游 `skia.lock.json` 固定并由上游脚本做 SHA-256 校验。

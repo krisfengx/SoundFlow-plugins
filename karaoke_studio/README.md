@@ -95,6 +95,15 @@ renderer output directory (default `<env>/skia-renderer`). Running
 `extract_skia_bundle.py --output <dir>` from the CLI still produces a portable
 bundle as before.
 
+**The platform is auto-detected, never selected by hand**: the asset is
+`KaraokeStudio-windows.zip` / `KaraokeStudio-macos.zip` /
+`KaraokeStudio-linux.zip`, and the QML plugin library name follows
+(`subtitle_skia_preview.dll` / `libsubtitle_skia_preview.dylib` /
+`libsubtitle_skia_preview.so`). `icudtl.dat` is required on Windows only and is
+carried along elsewhere when the release ships it. The sidecar never bundles Qt
+itself: it borrows it from the runtime environment through `PATH` (Windows),
+`DYLD_FRAMEWORK_PATH` (macOS) or `LD_LIBRARY_PATH` (Linux).
+
 ## Notes
 
 The from-source build is heavy by design: first build downloads Skia and Qt SDK
